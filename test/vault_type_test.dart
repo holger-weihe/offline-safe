@@ -164,6 +164,59 @@ void main() {
     });
   });
 
+  group('removeEmptyFolder', () {
+    // Shape of the folder layout stored on the test appliance.
+    List<dynamic> layout() => [
+          {
+            'folderId': 'f1',
+            'folderName': 'Unternehmens-Vault',
+            'children': [
+              {'parentId': 'f1', 'enterpriseAccountId': 5},
+              {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Ein Ordner', 'children': []},
+            ],
+          },
+        ];
+
+    test('removes an empty subfolder and keeps the rest', () {
+      final result = removeEmptyFolder(layout(), 'f2', {'5'});
+      final top = result.single as Map<String, dynamic>;
+      expect(top['children'], [
+        {'parentId': 'f1', 'enterpriseAccountId': 5},
+      ]);
+    });
+
+    test('refuses a folder that holds an entry', () {
+      expect(() => removeEmptyFolder(layout(), 'f1', {'5'}), throwsStateError);
+    });
+
+    test('refuses a folder that holds a folder', () {
+      expect(() => removeEmptyFolder(layout(), 'f1', {}), throwsStateError);
+    });
+
+    test('removes a folder holding only deleted entries', () {
+      final tree = [
+        {
+          'folderId': 'f3',
+          'folderName': 'Old',
+          'children': [
+            {'parentId': 'f3', 'enterpriseAccountId': 5},
+          ],
+        },
+      ];
+      expect(removeEmptyFolder(tree, 'f3', {}), isEmpty);
+    });
+
+    test('refuses a folder that does not exist', () {
+      expect(() => removeEmptyFolder(layout(), 'nope', {'5'}), throwsStateError);
+    });
+
+    test('does not change the layout it was given', () {
+      final input = layout();
+      removeEmptyFolder(input, 'f2', {'5'});
+      expect(input, layout());
+    });
+  });
+
   group('shares', () {
     test('parses Enterprise shares as Safeguard returns them', () {
       // Shape of the reply from the test appliance for an Enterprise entry.

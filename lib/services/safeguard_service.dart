@@ -967,6 +967,49 @@ class SafeguardService {
     }
   }
 
+  /// Deletes an empty folder from the Enterprise vault's folder layout.
+  ///
+  /// Folders exist only in the user preference `enterpriseVault.tree`, so
+  /// this reads the current layout and the current entries from Safeguard,
+  /// removes the folder with [removeEmptyFolder] (which refuses a folder
+  /// that still holds subfolders or entries), and writes the layout back.
+  Future<void> deleteEnterpriseFolder(String folderId) async {
+    final preference = VaultType.enterprise.treePreference!;
+    final path = '/service/core/v4/Me/Preferences/$preference';
+    appLog('[FOLDER] Deleting Enterprise folder $folderId');
+
+    final treeResponse = await executeApiRequest(ApiRequest(method: HttpMethod.get, endpoint: path));
+    if (!treeResponse.isSuccess) {
+      throw Exception(treeResponse.errorMessage ?? 'Could not read the folders (HTTP ${treeResponse.statusCode})');
+    }
+    final value = (jsonDecode(treeResponse.body) as Map<String, dynamic>)['Value'];
+    final tree = value is String ? jsonDecode(value) : null;
+    if (tree is! List) throw Exception('The vault has no folders.');
+
+    final accountsResponse = await executeApiRequest(ApiRequest(
+      method: HttpMethod.get,
+      endpoint: '${VaultType.enterprise.accountsEndpoint}?fields=Id',
+    ));
+    if (!accountsResponse.isSuccess) {
+      throw Exception(accountsResponse.errorMessage ?? 'Could not read the entries (HTTP ${accountsResponse.statusCode})');
+    }
+    final existing = (jsonDecode(accountsResponse.body) as List)
+        .whereType<Map<String, dynamic>>()
+        .map((a) => a['Id']?.toString())
+        .whereType<String>()
+        .toSet();
+
+    final updated = removeEmptyFolder(tree, folderId, existing);
+    final writeResponse = await executeApiRequest(ApiRequest(
+      method: HttpMethod.put,
+      endpoint: path,
+      body: jsonEncode({'Name': preference, 'Value': jsonEncode(updated)}),
+    ));
+    if (!writeResponse.isSuccess) {
+      throw Exception(writeResponse.errorMessage ?? 'Could not save the folders (HTTP ${writeResponse.statusCode})');
+    }
+  }
+
   /// The users and groups a vault entry is shared with.
   ///
   /// Enterprise entries list their shares at `{id}/Shares`. A Personal entry
@@ -1723,6 +1766,45 @@ Map<String, dynamic>? completeVaultTree(
     children.add({'parentId': topFolder['folderId'], 'enterpriseAccountId': id});
   }
   topFolder['children'] = children;
+  return result;
+}
+
+/// [tree] (the stored Enterprise folder layout) without the folder
+/// [folderId]. Throws a [StateError] with a message for the user if there
+/// is no such folder, or if it still holds a subfolder or an entry that is
+/// in [existingAccountIds]. References to entries no longer in the vault
+/// (see [completeVaultTree]) do not count and are removed with the folder.
+/// [tree] itself is not changed.
+List<dynamic> removeEmptyFolder(List<dynamic> tree, String folderId, Set<String> existingAccountIds) {
+  var found = false;
+  List<dynamic> without(List<dynamic> nodes) {
+    final kept = <dynamic>[];
+    for (final node in nodes) {
+      if (node is Map<String, dynamic> && node['folderId']?.toString() == folderId) {
+        found = true;
+        final children = node['children'] is List ? node['children'] as List : const [];
+        for (final child in children.whereType<Map<String, dynamic>>()) {
+          if (child.containsKey('folderId')) {
+            throw StateError('The folder still contains a folder.');
+          }
+          final id = (child['enterpriseAccountId'] ?? child['accountId'])?.toString();
+          if (id != null && existingAccountIds.contains(id)) {
+            throw StateError('The folder still contains an entry.');
+          }
+        }
+        continue;
+      }
+      if (node is Map<String, dynamic> && node['children'] is List) {
+        kept.add({...node, 'children': without(node['children'] as List)});
+      } else {
+        kept.add(node);
+      }
+    }
+    return kept;
+  }
+
+  final result = without(tree);
+  if (!found) throw StateError('The folder no longer exists.');
   return result;
 }
 

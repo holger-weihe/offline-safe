@@ -810,6 +810,14 @@ extension _VaultCards on _AccountPasswordsScreenState {
                     '(empty)',
                     style: TextStyle(fontSize: 11, color: Colors.grey),
                   ),
+                  // An empty folder has nothing to expand; offer to delete it.
+                  trailing: _canDeleteFolder(folderId.toString())
+                      ? IconButton(
+                          icon: const Icon(Icons.delete_outline, color: Colors.red),
+                          tooltip: 'Delete folder',
+                          onPressed: () => _deleteFolder(folderId.toString(), displayName),
+                        )
+                      : null,
                   children: const [],
                 )
               : ExpansionTile(
@@ -1043,6 +1051,61 @@ extension _VaultCards on _AccountPasswordsScreenState {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Deleted "$name".')),
+    );
+    await _loadAccountData();
+  }
+
+  /// Whether the empty folder [folderId] can be deleted: only online, only
+  /// from an Enterprise vault's own folders (not the single folder shown for
+  /// a vault without folders), and not while a search may be hiding entries.
+  bool _canDeleteFolder(String folderId) =>
+      !_isOfflineMode &&
+      _vaultType == VaultType.enterprise &&
+      folderId != 'root' &&
+      folderId != 'unknown' &&
+      _searchQuery.isEmpty;
+
+  /// Asks, then deletes the empty folder [folderId] from the Enterprise
+  /// vault's folder layout on Safeguard and reloads the vault.
+  Future<void> _deleteFolder(String folderId, String name) async {
+    if (!_canDeleteFolder(folderId)) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete folder'),
+        content: Text('Delete the empty folder "$name" from Safeguard?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await _safeguardService.deleteEnterpriseFolder(folderId);
+    } catch (e) {
+      if (!mounted) return;
+      final reason = e is StateError ? e.message : loginErrorMessage(e);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete the folder "$name": $reason')),
+      );
+      await _loadAccountData();
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Deleted the folder "$name".')),
     );
     await _loadAccountData();
   }
