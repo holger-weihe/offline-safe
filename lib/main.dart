@@ -14,7 +14,6 @@ import 'screens/setup_screen.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
 import 'screens/account_passwords_screen.dart';
-import 'screens/request_screen.dart';
 
 void main() {
   runApp(const MyApp());
@@ -68,7 +67,6 @@ class _AppNavigatorState extends State<AppNavigator> {
   final Map<int, String> _screenTitles = {
     0: 'Safeguard Setup',
     1: 'Password Vault',
-    2: 'API Request',
   };
 
   @override
@@ -280,8 +278,6 @@ class _AppNavigatorState extends State<AppNavigator> {
                 setState(() => _currentScreenIndex = 0);
               } else if (value == 'screen_1') {
                 setState(() => _currentScreenIndex = 1);
-              } else if (value == 'screen_2') {
-                setState(() => _currentScreenIndex = 2);
               } else if (value == 'account_management') {
                 Navigator.of(context).push(
                   MaterialPageRoute(
@@ -321,16 +317,6 @@ class _AppNavigatorState extends State<AppNavigator> {
                       Icon(Icons.lock, size: 20),
                       SizedBox(width: 12),
                       Text('Password Vault'),
-                    ],
-                  ),
-                ),
-                const PopupMenuItem<String>(
-                  value: 'screen_2',
-                  child: Row(
-                    children: [
-                      Icon(Icons.api, size: 20),
-                      SizedBox(width: 12),
-                      Text('API Request'),
                     ],
                   ),
                 ),
@@ -447,17 +433,6 @@ class _AppNavigatorState extends State<AppNavigator> {
               await _setupUserServices();
               return _safeguardServiceReady ? _safeguardService : null;
             },
-          ),
-          RequestScreen(
-            configManager: _configManager,
-            safeguardService: _safeguardServiceReady ? _safeguardService : SafeguardService(
-              serverAddress: _configManager.config?.serverAddress ?? '',
-              pinnedCertSha256: _configManager.config?.pinnedCertSha256,
-              certificateService: _certificateService,
-              databaseService: _databaseService,
-              dataEncryptionService: _dataEncryptionService,
-              username: _currentUser?.username ?? '',
-            ),
           ),
         ],
       ),

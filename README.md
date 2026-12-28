@@ -8,7 +8,7 @@ This app is provided as-is with no support. This is a private project and has no
 
 ## Overview
 
-This repository contains a cross-platform Flutter app that helps users manage accounts, passwords, and API requests using secure local storage, encryption, and biometric authentication.
+This repository contains a cross-platform Flutter app that helps users manage accounts and passwords using secure local storage, encryption, and biometric authentication.
 
 Key features:
 - Secure account authentication and session handling

@@ -639,10 +639,10 @@ class _SetupScreenState extends State<SetupScreen> {
       _currentAuthToken = authToken;
       appLog('[SETUP] ✓ API token persisted in memory for user: $username');
       
-      // Pass the token to the main SafeguardService so it can be used by RequestScreen
+      // Pass the token to the main SafeguardService so the vault can use it
       if (widget.safeguardService != null) {
         widget.safeguardService!.setSessionToken(authToken);
-        appLog('[SETUP] ✓ Password auth token passed to SafeguardService for API requests');
+        appLog('[SETUP] ✓ Password auth token passed to SafeguardService');
       }
       
       // Also pass token back to parent (main.dart) via callback so it can be preserved after service recreation
