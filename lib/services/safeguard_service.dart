@@ -30,6 +30,9 @@ class SafeguardService {
   
   AuthToken? _currentToken;
   AuthToken? _sessionToken;
+
+  /// The vault type found on the last successful fetch, tried first next time.
+  VaultType? _lastVaultType;
   String? _certPath;
   String? _keyPath;
 
@@ -677,62 +680,6 @@ class SafeguardService {
     }
   }
 
-  /// Fetch folders from Safeguard API
-  /// Returns map of folder ID to folder data
-  Future<Map<String, dynamic>> getFolders(String endpoint) async {
-    // Check both the session token and the certificate token
-    final token = _sessionToken ?? _currentToken;
-    
-    if (token == null) {
-      throw Exception('Not authenticated. Please authenticate first.');
-    }
-
-    try {
-      // Determine folders endpoint based on account endpoint
-      String foldersEndpoint;
-      if (endpoint.contains('EnterpriseAccounts')) {
-        foldersEndpoint = '/service/core/v4/Me/EnterpriseFolders';
-      } else {
-        foldersEndpoint = '/service/core/v4/Me/Folders';
-      }
-
-      appLog('[FOLDERS] Fetching folders from $foldersEndpoint');
-      
-      final response = await executeApiRequest(
-        ApiRequest(
-          method: HttpMethod.get,
-          endpoint: foldersEndpoint,
-        ),
-      );
-
-      if (!response.isSuccess) {
-        appLog('[FOLDERS] Failed to fetch folders: ${response.errorMessage}');
-        return {};
-      }
-
-      final foldersData = jsonDecode(response.body);
-      Map<String, dynamic> foldersMap = {};
-      
-      if (foldersData is List) {
-        for (var folder in foldersData) {
-          if (folder is Map<String, dynamic>) {
-            final folderId = folder['Id']?.toString();
-            if (folderId != null) {
-              foldersMap[folderId] = folder;
-              appLog('[FOLDERS] Found folder: ${folder['FolderName']} (ID: $folderId)');
-            }
-          }
-        }
-      }
-
-      appLog('[FOLDERS] Fetched ${foldersMap.length} folders');
-      return foldersMap;
-    } catch (e) {
-      appLog('[FOLDERS] Error fetching folders: $e');
-      return {};
-    }
-  }
-
   /// Fetch accounts/enterprise accounts data from Safeguard API
   /// Returns AccountsDataResponse with accounts list and endpoint information
   Future<AccountsDataResponse> getAccountsData() async {
@@ -770,37 +717,43 @@ class SafeguardService {
       appLog('[ACCOUNTS] User ID from API: ${userData['Id'] ?? userData['UserId'] ?? userData['UserName'] ?? "UNKNOWN"}');
       appLog('[ACCOUNTS] User DisplayName from API: ${userData['DisplayName'] ?? userData['Name'] ?? "UNKNOWN"}');
       
-      // Extract tree from user preferences
-      var treeData = _extractTreeFromPreferences(userData);
-      
-      // Determine which endpoint to use (Accounts or EnterpriseAccounts)
-      String accountsEndpoint = '/service/core/v4/Me/Accounts';
-      String folderName = 'Private Password Vault';
-      
-      // Try Accounts first
-      var accountsResponse = await executeApiRequest(
-        ApiRequest(
-          method: HttpMethod.get,
-          endpoint: accountsEndpoint,
-        ),
-      );
-
-      // If Accounts endpoint doesn't exist or doesn't have data, try EnterpriseAccounts
-      if (!accountsResponse.isSuccess) {
-        appLog('[ACCOUNTS] /service/core/v4/Me/Accounts not available, trying EnterpriseAccounts');
-        accountsEndpoint = '/service/core/v4/Me/EnterpriseAccounts';
-        folderName = 'Enterprise Vault';
-        accountsResponse = await executeApiRequest(
-          ApiRequest(
-            method: HttpMethod.get,
-            endpoint: accountsEndpoint,
-          ),
+      // An appliance has either the Enterprise or the Personal Password Vault
+      // enabled, never both, and an administrator can switch at any time.
+      // Try the type that worked last time first, then the other one.
+      final order = _lastVaultType == VaultType.personal
+          ? [VaultType.personal, VaultType.enterprise]
+          : [VaultType.enterprise, VaultType.personal];
+      VaultType? vaultType;
+      ApiResponse? accountsResponse;
+      final failures = <VaultType, ApiResponse>{};
+      for (final type in order) {
+        final response = await executeApiRequest(
+          ApiRequest(method: HttpMethod.get, endpoint: type.accountsEndpoint),
         );
+        if (response.isSuccess) {
+          vaultType = type;
+          accountsResponse = response;
+          break;
+        }
+        appLog('[ACCOUNTS] ${type.displayName} not available: ${response.errorMessage}');
+        failures[type] = response;
       }
 
-      if (!accountsResponse.isSuccess) {
-        throw Exception('Neither Accounts nor EnterpriseAccounts endpoint available: ${accountsResponse.errorMessage}');
+      if (vaultType == null || accountsResponse == null) {
+        throw Exception(vaultUnavailableMessage(failures));
       }
+      if (_lastVaultType != null && _lastVaultType != vaultType) {
+        appLog('[ACCOUNTS] Vault type changed from ${_lastVaultType!.displayName} to ${vaultType.displayName}');
+      }
+      _lastVaultType = vaultType;
+
+      final accountsEndpoint = vaultType.accountsEndpoint;
+      final folderName = vaultType.displayName;
+
+      // Folders live in a user preference of the active vault type only.
+      // After a switch, the other type's preference is still there and must
+      // not be used: its account IDs belong to the other vault.
+      final treeData = _extractTreeFromPreferences(userData, vaultType.treePreference);
 
       appLog('[ACCOUNTS] Successfully fetched from $accountsEndpoint');
       
@@ -818,7 +771,24 @@ class SafeguardService {
         ) as List<dynamic>;
       }
 
+      // Enterprise accounts say whether they have a password (HasPassword).
+      // Personal accounts have no such field: every one of them stores a
+      // password. Without the flag the vault would never fetch or cache it.
+      if (vaultType == VaultType.personal) {
+        for (final account in accounts) {
+          if (account is Map<String, dynamic>) {
+            account.putIfAbsent('HasPassword', () => true);
+          }
+        }
+      }
+
       appLog('[ACCOUNTS] Fetched ${accounts.length} accounts from $folderName');
+
+      // Without a folder preference (the Personal vault, or an Enterprise
+      // vault where the user made no folders), build the same shape Safeguard
+      // stores: one folder named after the vault holding every account. The
+      // tree view and the offline cache then work the same for both types.
+      final tree = treeData ?? buildFlatVaultTree(vaultType, accounts);
       if (accounts.isNotEmpty) {
         final accountIds = accounts.take(5).map((a) => (a is Map ? a['Id'] ?? a['id'] : 'unknown')).toList();
         appLog('[ACCOUNTS] Account IDs (first 5): $accountIds');
@@ -828,7 +798,8 @@ class SafeguardService {
         accounts: accounts,
         endpoint: accountsEndpoint,
         folderName: folderName,
-        treeData: treeData,
+        treeData: tree,
+        vaultType: vaultType,
       );
     } catch (e) {
       appLog('[ACCOUNTS] Error fetching account data: $e');
@@ -837,7 +808,8 @@ class SafeguardService {
   }
 
   /// Fetch password for a specific account
-  /// endpoint: '/service/core/v4/Me/Accounts' or '/service/core/v4/Me/EnterpriseAccounts'
+  /// endpoint: the accounts endpoint of the vault the account came from
+  /// (`VaultType.accountsEndpoint`)
   /// accountId: The ID of the account
   Future<Map<String, dynamic>?> getAccountPassword(String endpoint, String accountId) async {
     // Check both the session token and the certificate token
@@ -852,13 +824,9 @@ class SafeguardService {
     }
 
     try {
-      // Determine the correct endpoint based on the account type
-      String passwordEndpoint;
-      if (endpoint.contains('EnterpriseAccounts')) {
-        passwordEndpoint = '/service/core/v4/Me/EnterpriseAccounts/$accountId/Password';
-      } else {
-        passwordEndpoint = '/service/core/v4/Me/Accounts/$accountId/Password';
-      }
+      // The account's vault decides where its password is read from.
+      final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+      final passwordEndpoint = '${vaultType.accountsEndpoint}/$accountId/Password';
 
       appLog('[ACCOUNTS] Fetching password from $passwordEndpoint');
       
@@ -1235,7 +1203,7 @@ class SafeguardService {
   }
 
   /// Extract tree structure from user preferences
-  Map<String, dynamic>? _extractTreeFromPreferences(Map<String, dynamic> userData) {
+  Map<String, dynamic>? _extractTreeFromPreferences(Map<String, dynamic> userData, String preferenceName) {
     try {
       final preferences = userData['Preferences'];
       if (preferences is! List) {
@@ -1243,17 +1211,17 @@ class SafeguardService {
         return null;
       }
 
-      // Find the enterpriseVault.tree preference
+      // Find the tree preference of the active vault type
       Map<String, dynamic>? treePreference;
       for (var pref in preferences) {
-        if (pref is Map<String, dynamic> && pref['Name'] == 'enterpriseVault.tree') {
+        if (pref is Map<String, dynamic> && pref['Name'] == preferenceName) {
           treePreference = pref;
           break;
         }
       }
 
       if (treePreference == null) {
-        appLog('[TREE] No enterpriseVault.tree preference found');
+        appLog('[TREE] No $preferenceName preference found');
         return null;
       }
 
@@ -1334,14 +1302,94 @@ class SafeguardService {
 /// Data class to hold accounts response with endpoint information
 class AccountsDataResponse {
   final List<dynamic> accounts;
-  final String endpoint; // '/service/core/v4/Me/Accounts' or '/service/core/v4/Me/EnterpriseAccounts'
-  final String folderName; // 'Private Password Vault' or 'Enterprise Vault'
+  final String endpoint; // VaultType.accountsEndpoint, or empty offline
+  final String folderName; // VaultType.displayName, or 'Offline'
   final Map<String, dynamic>? treeData; // Tree structure from preferences
+  final VaultType? vaultType; // Null for data loaded from the offline cache
 
   AccountsDataResponse({
     required this.accounts,
     required this.endpoint,
     required this.folderName,
     this.treeData,
+    this.vaultType,
   });
+}
+
+/// The two password vault types of a Safeguard appliance. Only one is
+/// enabled at a time, and an administrator can switch between them.
+enum VaultType {
+  enterprise(
+    accountsEndpoint: '/service/core/v4/Me/EnterpriseAccounts',
+    treePreference: 'enterpriseVault.tree',
+    displayName: 'Enterprise Vault',
+  ),
+  personal(
+    accountsEndpoint: '/service/core/v4/Me/PersonalAccounts',
+    treePreference: 'personalVault.tree',
+    displayName: 'Personal Vault',
+  );
+
+  const VaultType({
+    required this.accountsEndpoint,
+    required this.treePreference,
+    required this.displayName,
+  });
+
+  /// Lists the vault's accounts; `$accountsEndpoint/{id}/Password` reads one password.
+  final String accountsEndpoint;
+
+  /// User preference holding the vault's folder tree, if the user made folders.
+  final String treePreference;
+
+  final String displayName;
+
+  /// The vault type an accounts endpoint belongs to, or null if unknown.
+  static VaultType? fromEndpoint(String endpoint) {
+    for (final type in values) {
+      if (endpoint.startsWith(type.accountsEndpoint)) return type;
+    }
+    return null;
+  }
+}
+
+/// A folder tree in the shape of Safeguard's `enterpriseVault.tree`
+/// preference: one folder named after [type] that holds every account.
+/// Returns null when there are no accounts, so the vault shows "no data".
+Map<String, dynamic>? buildFlatVaultTree(VaultType type, List<dynamic> accounts) {
+  final children = <Map<String, dynamic>>[];
+  for (final account in accounts) {
+    if (account is! Map<String, dynamic>) continue;
+    final id = account['Id'] ?? account['id'];
+    if (id == null) continue;
+    // `enterpriseAccountId` is the key Safeguard's tree uses for an account
+    // node; here it holds the account ID of either vault type.
+    children.add({'parentId': 'root', 'enterpriseAccountId': id});
+  }
+  if (children.isEmpty) return null;
+  return {
+    'tree': [
+      {'folderId': 'root', 'folderName': type.displayName, 'children': children},
+    ],
+  };
+}
+
+/// Error message when neither vault type could be read.
+///
+/// [failures] holds the failed reply for each vault type tried. Safeguard
+/// answers 400 with "... Password Vault is not enabled ..." (code 61054 for
+/// Enterprise) for the type that is switched off. Any other failure, such as
+/// an expired login, missing permission or a server error, is the one worth
+/// showing.
+String vaultUnavailableMessage(Map<VaultType, ApiResponse> failures) {
+  bool isDisabled(ApiResponse r) =>
+      r.statusCode == 400 && (r.body.contains('not enabled') || r.body.contains('61054'));
+  final real = failures.entries.where((e) => !isDisabled(e.value)).toList();
+  if (real.isEmpty) {
+    return 'Neither the Enterprise nor the Personal Password Vault is enabled on the appliance. '
+        'Ask your Safeguard administrator to enable one.';
+  }
+  final first = real.first;
+  return 'Could not read the ${first.key.displayName}: '
+      '${first.value.errorMessage ?? 'HTTP ${first.value.statusCode}'}';
 }
