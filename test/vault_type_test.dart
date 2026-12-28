@@ -123,6 +123,38 @@ void main() {
       expect(children.last, {'parentId': 'f1', 'enterpriseAccountId': 9});
     });
 
+    test('leaves out entries the tree lists but the vault no longer has', () {
+      // An entry deleted from the vault stays in the stored folder tree.
+      final tree = completeVaultTree(VaultType.enterprise, stored(), [
+        {'Id': 2},
+      ]);
+      final top = (tree!['tree'] as List).first as Map<String, dynamic>;
+      final children = top['children'] as List;
+      expect(children.length, 1, reason: 'entry 1 left out, folder Sub kept');
+      final sub = children.single as Map<String, dynamic>;
+      expect(sub['folderName'], 'Sub');
+      expect(sub['children'], [
+        {'parentId': 'f2', 'enterpriseAccountId': 2},
+      ]);
+    });
+
+    test('keeps the folders when the vault is empty', () {
+      final tree = completeVaultTree(VaultType.enterprise, stored(), []);
+      final top = (tree!['tree'] as List).first as Map<String, dynamic>;
+      expect(top['folderName'], 'Unternehmens-Vault');
+      final sub = (top['children'] as List).single as Map<String, dynamic>;
+      expect(sub['folderName'], 'Sub');
+      expect(sub['children'], isEmpty);
+    });
+
+    test('does not change the stored tree it was given', () {
+      final input = stored();
+      completeVaultTree(VaultType.enterprise, input, [
+        {'Id': 2},
+      ]);
+      expect(input, stored());
+    });
+
     test('builds a flat tree without a stored tree', () {
       final tree = completeVaultTree(VaultType.personal, null, [
         {'Id': 5},

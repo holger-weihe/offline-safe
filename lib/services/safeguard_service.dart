@@ -1666,39 +1666,64 @@ Map<String, dynamic>? buildFlatVaultTree(VaultType type, List<dynamic> accounts)
 /// every account in [accounts] that it does not mention added to its first
 /// top-level folder, or a flat tree from [buildFlatVaultTree] when there is
 /// no stored tree or it has no top-level folder.
+///
+/// The stored tree is a separate user preference that Safeguard does not
+/// update when an entry is deleted, so it can still list entries that no
+/// longer exist. Those are left out; otherwise they show as "Unknown"
+/// entries that cannot be opened or deleted. Folders are kept.
 Map<String, dynamic>? completeVaultTree(
   VaultType type,
   Map<String, dynamic>? treeData,
   List<dynamic> accounts,
 ) {
-  final roots = treeData?['tree'];
-  if (roots is! List) return buildFlatVaultTree(type, accounts);
-  final topFolder = roots.whereType<Map<String, dynamic>>().firstWhereOrNull((n) => n.containsKey('folderId'));
-  if (topFolder == null) return buildFlatVaultTree(type, accounts);
+  final storedRoots = treeData?['tree'];
+  if (storedRoots is! List) return buildFlatVaultTree(type, accounts);
 
+  final existing = accounts
+      .whereType<Map<String, dynamic>>()
+      .map((a) => (a['Id'] ?? a['id'])?.toString())
+      .whereType<String>()
+      .toSet();
   final listed = <String>{};
-  void collect(List<dynamic> nodes) {
-    for (final node in nodes.whereType<Map<String, dynamic>>()) {
-      final id = node['enterpriseAccountId'] ?? node['accountId'];
-      if (id != null) listed.add(id.toString());
-      if (node['children'] is List) collect(node['children'] as List);
+  List<dynamic> prune(List<dynamic> nodes) {
+    final kept = <dynamic>[];
+    for (final node in nodes) {
+      if (node is! Map<String, dynamic>) {
+        kept.add(node);
+        continue;
+      }
+      final id = (node['enterpriseAccountId'] ?? node['accountId'])?.toString();
+      if (id != null) {
+        if (!existing.contains(id)) {
+          appLog('[TREE] Leaving out entry $id: listed in the folder tree but not in the vault');
+          continue;
+        }
+        listed.add(id);
+      }
+      final children = node['children'];
+      kept.add(children is List ? {...node, 'children': prune(children)} : node);
     }
+    return kept;
   }
 
-  collect(roots);
+  final roots = prune(storedRoots);
+  final topFolder = roots.whereType<Map<String, dynamic>>().firstWhereOrNull((n) => n.containsKey('folderId'));
+  if (topFolder == null) return buildFlatVaultTree(type, accounts);
+  final result = {...treeData!, 'tree': roots};
+
   final missing = accounts
       .whereType<Map<String, dynamic>>()
       .map((a) => a['Id'] ?? a['id'])
       .where((id) => id != null && !listed.contains(id.toString()))
       .toList();
-  if (missing.isEmpty) return treeData;
+  if (missing.isEmpty) return result;
 
   final children = [...?(topFolder['children'] as List?)];
   for (final id in missing) {
     children.add({'parentId': topFolder['folderId'], 'enterpriseAccountId': id});
   }
   topFolder['children'] = children;
-  return treeData;
+  return result;
 }
 
 /// Error message when neither vault type could be read.
