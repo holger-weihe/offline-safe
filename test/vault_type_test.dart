@@ -29,9 +29,9 @@ void main() {
       expect(VaultType.fromEndpoint('/service/core/v4/Me/Accounts'), isNull);
     });
 
-    test('each type reads its own folder tree preference', () {
+    test('only the Enterprise vault has a folder tree preference', () {
       expect(VaultType.enterprise.treePreference, 'enterpriseVault.tree');
-      expect(VaultType.personal.treePreference, 'personalVault.tree');
+      expect(VaultType.personal.treePreference, isNull);
     });
   });
 

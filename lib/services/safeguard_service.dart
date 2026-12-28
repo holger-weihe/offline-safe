@@ -751,10 +751,13 @@ class SafeguardService {
       final accountsEndpoint = vaultType.accountsEndpoint;
       final folderName = vaultType.displayName;
 
-      // Folders live in a user preference of the active vault type only.
-      // After a switch, the other type's preference is still there and must
-      // not be used: its account IDs belong to the other vault.
-      final treeData = _extractTreeFromPreferences(userData, vaultType.treePreference);
+      // Enterprise folders live in a user preference. After a switch to
+      // Personal it is still there and must not be used: its account IDs
+      // belong to the other vault. The Personal vault has no folders.
+      final treePreference = vaultType.treePreference;
+      final treeData = treePreference == null
+          ? null
+          : _extractTreeFromPreferences(userData, treePreference);
 
       appLog('[ACCOUNTS] Successfully fetched from $accountsEndpoint');
       
@@ -1598,21 +1601,21 @@ enum VaultType {
   ),
   personal(
     accountsEndpoint: '/service/core/v4/Me/PersonalAccounts',
-    treePreference: 'personalVault.tree',
     displayName: 'Personal Vault',
   );
 
   const VaultType({
     required this.accountsEndpoint,
-    required this.treePreference,
+    this.treePreference,
     required this.displayName,
   });
 
   /// Lists the vault's accounts; `$accountsEndpoint/{id}/Password` reads one password.
   final String accountsEndpoint;
 
-  /// User preference holding the vault's folder tree, if the user made folders.
-  final String treePreference;
+  /// User preference holding the vault's folder tree, if the user made
+  /// folders. Null for the Personal vault, which has no folders.
+  final String? treePreference;
 
   final String displayName;
 
