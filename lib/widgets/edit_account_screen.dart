@@ -45,6 +45,11 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
   bool _changePassword = false;
   bool _showPassword = false;
   double _length = PasswordGenerator.defaultLength.toDouble();
+  bool _numbers = true;
+  bool _symbols = true;
+  // True while the password field holds a generated password, so changing
+  // the options makes a new one.
+  bool _generated = false;
   bool _saving = false;
   String? _error;
 
@@ -130,9 +135,21 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
 
   void _generate() {
     setState(() {
-      _password.text = PasswordGenerator.generate(_length.round());
+      _password.text = PasswordGenerator.generate(
+        _length.round(),
+        numbers: _numbers,
+        symbols: _symbols,
+      );
       _showPassword = true;
+      _generated = true;
     });
+  }
+
+  /// Applies a changed generator option and, if the field holds a
+  /// generated password, generates a new one that matches it.
+  void _setOption(VoidCallback change) {
+    setState(change);
+    if (_generated) _generate();
   }
 
   String? _maxLength(String? value, int max) =>
@@ -223,6 +240,8 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
                   obscureText: !_showPassword,
                   autocorrect: false,
                   enableSuggestions: false,
+                  // Typing replaces a generated password, so options no longer regenerate it.
+                  onChanged: (_) => _generated = false,
                   style: const TextStyle(fontFamily: 'monospace'),
                   decoration: InputDecoration(
                     labelText: 'New password',
@@ -244,6 +263,21 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
                   divisions: PasswordGenerator.maxLength - PasswordGenerator.minLength,
                   label: '${_length.round()}',
                   onChanged: (v) => setState(() => _length = v),
+                  onChangeEnd: (_) => _setOption(() {}),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Numbers'),
+                  subtitle: const Text('0-9'),
+                  value: _numbers,
+                  onChanged: (v) => _setOption(() => _numbers = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Symbols'),
+                  subtitle: const Text(PasswordGenerator.special),
+                  value: _symbols,
+                  onChanged: (v) => _setOption(() => _symbols = v),
                 ),
                 Align(
                   alignment: Alignment.centerLeft,
@@ -255,8 +289,8 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Letters, digits and special characters (no umlauts or other '
-                  'language-specific characters).',
+                  'Always upper and lower case letters. No spaces, umlauts or '
+                  'other language-specific characters.',
                   style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
                 ),
               ],

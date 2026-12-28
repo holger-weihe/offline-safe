@@ -43,5 +43,30 @@ void main() {
     test('two passwords differ', () {
       expect(PasswordGenerator.generate(20), isNot(PasswordGenerator.generate(20)));
     });
+
+    test('without numbers and symbols uses letters only', () {
+      final pw = PasswordGenerator.generate(255, numbers: false, symbols: false);
+      expect(pw, matches(RegExp(r'^[A-Za-z]+$')));
+      expect(pw, matches(RegExp('[A-Z]')));
+      expect(pw, matches(RegExp('[a-z]')));
+    });
+
+    test('numbers without symbols', () {
+      final rng = Random(7);
+      for (var i = 0; i < 100; i++) {
+        final pw = PasswordGenerator.generate(3, symbols: false, random: rng);
+        expect(pw, matches(RegExp(r'^[A-Za-z0-9]{3}$')));
+        expect(pw, matches(RegExp('[0-9]')));
+      }
+    });
+
+    test('symbols without numbers', () {
+      final rng = Random(9);
+      for (var i = 0; i < 100; i++) {
+        final pw = PasswordGenerator.generate(3, numbers: false, random: rng);
+        expect(pw, isNot(matches(RegExp('[0-9]'))));
+        expect(pw.split('').any(PasswordGenerator.special.contains), isTrue);
+      }
+    });
   });
 }
