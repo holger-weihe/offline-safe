@@ -966,6 +966,24 @@ class SafeguardService {
     if (!response.isSuccess) {
       throw Exception(response.errorMessage ?? 'Could not delete the entry (HTTP ${response.statusCode})');
     }
+    if (vaultType == VaultType.enterprise) {
+      await _forgetEnterpriseEntry(accountId);
+    }
+  }
+
+  /// Takes a deleted Enterprise entry out of the stored folder layout, which
+  /// Safeguard does not do itself. The entry is already gone, so a failure
+  /// here is only logged: the app leaves such references out anyway.
+  Future<void> _forgetEnterpriseEntry(String accountId) async {
+    try {
+      final tree = await _readEnterpriseFolders();
+      final updated = removeEntry(tree, accountId);
+      if (updated == null) return;
+      await _writeEnterpriseFolders(updated);
+      appLog('[EDIT] Removed entry $accountId from the folder layout');
+    } catch (e) {
+      appLog('[EDIT] Could not remove entry $accountId from the folder layout: $e');
+    }
   }
 
   /// Reads the Enterprise vault's folder layout, the user preference
@@ -1036,6 +1054,16 @@ class SafeguardService {
     final folderId = newFolderId();
     await _writeEnterpriseFolders(addFolder(tree, parentFolderId, name, folderId));
     return folderId;
+  }
+
+  /// Moves the entry [accountId] to the folder [folderId] in the Enterprise
+  /// vault's folder layout. Reads the current layout from Safeguard, moves
+  /// the entry with [moveEntry] and writes the layout back. The entry itself
+  /// is not changed; only where it is listed.
+  Future<void> moveEnterpriseEntry(String accountId, String folderId) async {
+    appLog('[FOLDER] Moving Enterprise entry $accountId to folder $folderId');
+    final tree = await _readEnterpriseFolders();
+    await _writeEnterpriseFolders(moveEntry(tree, accountId, folderId));
   }
 
   /// Renames the folder [folderId] in the Enterprise vault's folder layout
@@ -1890,6 +1918,80 @@ List<dynamic> addFolder(List<dynamic> tree, String parentFolderId, String name, 
   final result = withFolder(tree);
   if (!found) throw StateError('The folder no longer exists.');
   return result;
+}
+
+/// [tree] (the stored Enterprise folder layout) with the entry [accountId]
+/// listed in the folder [folderId] only. Every other place the layout lists
+/// it is removed; an entry the layout did not list yet (Safeguard does not
+/// always add new entries) is simply added. The Id is stored as a number,
+/// as Safeguard stores it. Throws a [StateError] with a message for the
+/// user if the folder no longer exists or the entry is already there.
+/// [tree] itself is not changed.
+List<dynamic> moveEntry(List<dynamic> tree, String accountId, String folderId) {
+  bool isEntry(dynamic n) =>
+      n is Map<String, dynamic> && (n['enterpriseAccountId'] ?? n['accountId'])?.toString() == accountId;
+  var found = false;
+  List<dynamic> moved(List<dynamic> nodes) {
+    final result = <dynamic>[];
+    for (final node in nodes) {
+      if (isEntry(node)) continue;
+      if (node is! Map<String, dynamic>) {
+        result.add(node);
+        continue;
+      }
+      final original = node['children'] is List ? node['children'] as List : null;
+      if (node['folderId']?.toString() == folderId) {
+        found = true;
+        if (original != null && original.any(isEntry)) {
+          throw StateError('The entry is already in that folder.');
+        }
+        result.add({
+          ...node,
+          'children': [
+            ...moved(original ?? const []),
+            {'parentId': node['folderId'], 'enterpriseAccountId': int.tryParse(accountId) ?? accountId},
+          ],
+        });
+      } else if (original != null) {
+        result.add({...node, 'children': moved(original)});
+      } else {
+        result.add(node);
+      }
+    }
+    return result;
+  }
+
+  final result = moved(tree);
+  if (!found) throw StateError('The folder no longer exists.');
+  return result;
+}
+
+/// [tree] (the stored Enterprise folder layout) without the entry
+/// [accountId], wherever it is listed, or null if the layout does not list
+/// it (so nothing needs to be written). Folders are kept as they are.
+/// [tree] itself is not changed.
+List<dynamic>? removeEntry(List<dynamic> tree, String accountId) {
+  bool isEntry(dynamic n) =>
+      n is Map<String, dynamic> && (n['enterpriseAccountId'] ?? n['accountId'])?.toString() == accountId;
+  var found = false;
+  List<dynamic> without(List<dynamic> nodes) {
+    final result = <dynamic>[];
+    for (final node in nodes) {
+      if (isEntry(node)) {
+        found = true;
+        continue;
+      }
+      if (node is Map<String, dynamic> && node['children'] is List) {
+        result.add({...node, 'children': without(node['children'] as List)});
+      } else {
+        result.add(node);
+      }
+    }
+    return result;
+  }
+
+  final result = without(tree);
+  return found ? result : null;
 }
 
 /// [tree] (the stored Enterprise folder layout) with the folder [folderId]

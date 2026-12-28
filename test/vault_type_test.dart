@@ -281,6 +281,123 @@ void main() {
     });
   });
 
+  group('removeEntry', () {
+    List<dynamic> layout() => [
+          {
+            'folderId': 'f1',
+            'folderName': 'Unternehmens-Vault',
+            'children': [
+              {'parentId': 'f1', 'enterpriseAccountId': 19},
+              {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Ein Ordner'},
+              {
+                'parentId': 'f1',
+                'folderId': 'f3',
+                'folderName': 'Full',
+                'children': [
+                  {'parentId': 'f3', 'enterpriseAccountId': 21},
+                ],
+              },
+            ],
+          },
+        ];
+
+    test('removes an entry from a subfolder and keeps the folder', () {
+      final result = removeEntry(layout(), '21')!;
+      final children = (result.single as Map<String, dynamic>)['children'] as List;
+      final full = children[2] as Map<String, dynamic>;
+      expect(full['folderName'], 'Full');
+      expect(full['children'], isEmpty);
+      expect(children.first, {'parentId': 'f1', 'enterpriseAccountId': 19});
+    });
+
+    test('removes an entry from the top folder and keeps the other folders as they are', () {
+      final result = removeEntry(layout(), '19')!;
+      final children = (result.single as Map<String, dynamic>)['children'] as List;
+      expect(children.map((c) => (c as Map)['folderName']), ['Ein Ordner', 'Full']);
+      expect((children.first as Map).containsKey('children'), isFalse);
+    });
+
+    test('returns null when the layout does not list the entry', () {
+      expect(removeEntry(layout(), '99'), isNull);
+    });
+
+    test('does not change the layout it was given', () {
+      final input = layout();
+      removeEntry(input, '21');
+      expect(input, layout());
+    });
+  });
+
+  group('moveEntry', () {
+    List<dynamic> layout() => [
+          {
+            'folderId': 'f1',
+            'folderName': 'Unternehmens-Vault',
+            'children': [
+              {'parentId': 'f1', 'enterpriseAccountId': 19},
+              {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Ein Ordner'},
+              {
+                'parentId': 'f1',
+                'folderId': 'f3',
+                'folderName': 'Full',
+                'children': [
+                  {'parentId': 'f3', 'enterpriseAccountId': 7},
+                ],
+              },
+            ],
+          },
+        ];
+
+    Map<String, dynamic> folder(List<dynamic> tree, String id) {
+      Map<String, dynamic>? find(List<dynamic> nodes) {
+        for (final n in nodes.whereType<Map<String, dynamic>>()) {
+          if (n['folderId'] == id) return n;
+          if (n['children'] is List) {
+            final f = find(n['children'] as List);
+            if (f != null) return f;
+          }
+        }
+        return null;
+      }
+
+      return find(tree)!;
+    }
+
+    test('moves an entry into a folder without a children list', () {
+      final result = moveEntry(layout(), '19', 'f2');
+      expect(folder(result, 'f2')['children'], [
+        {'parentId': 'f2', 'enterpriseAccountId': 19},
+      ]);
+      final top = folder(result, 'f1')['children'] as List;
+      expect(top.any((n) => n['enterpriseAccountId'] == 19), isFalse);
+    });
+
+    test('moves an entry out of a subfolder to the top folder', () {
+      final result = moveEntry(layout(), '7', 'f1');
+      expect(folder(result, 'f3')['children'], isEmpty);
+      expect((folder(result, 'f1')['children'] as List).last, {'parentId': 'f1', 'enterpriseAccountId': 7});
+    });
+
+    test('adds an entry the layout did not list yet', () {
+      final result = moveEntry(layout(), '42', 'f3');
+      expect(folder(result, 'f3')['children'], [
+        {'parentId': 'f3', 'enterpriseAccountId': 7},
+        {'parentId': 'f3', 'enterpriseAccountId': 42},
+      ]);
+    });
+
+    test('refuses a missing folder and the folder the entry is already in', () {
+      expect(() => moveEntry(layout(), '19', 'gone'), throwsStateError);
+      expect(() => moveEntry(layout(), '7', 'f3'), throwsStateError);
+    });
+
+    test('does not change the layout it was given', () {
+      final input = layout();
+      moveEntry(input, '19', 'f2');
+      expect(input, layout());
+    });
+  });
+
   group('renameFolder', () {
     List<dynamic> layout() => [
           {

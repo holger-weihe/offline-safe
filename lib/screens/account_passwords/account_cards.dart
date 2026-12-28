@@ -402,21 +402,26 @@ extension _VaultCards on _AccountPasswordsScreenState {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Entry Details Section
-                Row(
+                // Entry Details Section. A Wrap, so that on narrow (nested)
+                // cards the buttons move below the label instead of
+                // squeezing it onto several lines.
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Expanded(
-                      child: Text(
-                        'Entry Details',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.grey.shade700,
-                        ),
+                    Text(
+                      'Entry Details',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.grey.shade700,
                       ),
                     ),
                     // Edits go straight to Safeguard, so only online.
-                    if (!_isOfflineMode && _canEditAccount(account)) ...[
+                    if (!_isOfflineMode && _canEditAccount(account))
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
                       TextButton.icon(
                         onPressed: () => _editAccount(account, onEdited: onEdited),
                         icon: const Icon(Icons.edit, size: 18),
@@ -427,12 +432,19 @@ extension _VaultCards on _AccountPasswordsScreenState {
                         onPressed: () => _shareAccount(account),
                         icon: const Icon(Icons.share_outlined),
                       ),
+                      if (_moveTargets(account).isNotEmpty)
+                        IconButton(
+                          tooltip: 'Move to folder',
+                          onPressed: () => _moveAccount(account),
+                          icon: const Icon(Icons.drive_file_move_outlined),
+                        ),
                       IconButton(
                         tooltip: 'Delete entry',
                         onPressed: () => _deleteAccount(account, onDeleted: onDeleted),
                         icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
                       ),
-                    ],
+                        ],
+                      ),
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -1156,6 +1168,93 @@ extension _VaultCards on _AccountPasswordsScreenState {
         ),
       ],
     );
+  }
+
+  /// The Id of the folder the tree shows [accountId] in, or null.
+  String? _folderOfEntry(String accountId) {
+    String? search(List<dynamic> nodes, String? folderId) {
+      for (final node in nodes.whereType<Map<String, dynamic>>()) {
+        final id = (node['enterpriseAccountId'] ?? node['accountId'])?.toString();
+        if (id == accountId) return node['parentId']?.toString() ?? folderId;
+        if (node['children'] is List) {
+          final found = search(node['children'] as List, node['folderId']?.toString());
+          if (found != null) return found;
+        }
+      }
+      return null;
+    }
+
+    final tree = _accountsData?.treeData?['tree'];
+    return tree is List ? search(tree, null) : null;
+  }
+
+  /// The folders [account] can be moved to: online, Enterprise only, every
+  /// folder of the vault except the one it is in now.
+  List<(String, String)> _moveTargets(Map<String, dynamic> account) {
+    final id = account['Id']?.toString() ?? '';
+    if (id.isEmpty || _isOfflineMode || _vaultType != VaultType.enterprise) return const [];
+    final current = _folderOfEntry(id);
+    return _folderChoices().where((c) => c.$1 != current).toList();
+  }
+
+  /// Asks for a folder, then moves [account] there in the Enterprise vault's
+  /// folder layout on Safeguard and reloads the vault.
+  Future<void> _moveAccount(Map<String, dynamic> account) async {
+    final targets = _moveTargets(account);
+    if (targets.isEmpty) return;
+    final id = account['Id'].toString();
+    final name = (account['Name'] ?? _accountsById[id]?['Name'] ?? 'this entry').toString();
+    var target = targets.first.$1;
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: const Text('Move entry'),
+          content: DropdownButtonFormField<String>(
+            initialValue: target,
+            isExpanded: true,
+            decoration: InputDecoration(labelText: 'Move "$name" to'),
+            items: [
+              for (final (folderId, path) in targets)
+                DropdownMenuItem(
+                  value: folderId,
+                  child: Text(path, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (value) => setDialogState(() => target = value ?? target),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(target),
+              child: const Text('Move'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (chosen == null || !mounted) return;
+
+    final path = targets.firstWhere((t) => t.$1 == chosen).$2;
+    try {
+      await _safeguardService.moveEnterpriseEntry(id, chosen);
+    } catch (e) {
+      if (!mounted) return;
+      final reason = e is StateError ? e.message : loginErrorMessage(e);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not move "$name": $reason')),
+      );
+      await _loadAccountData();
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Moved "$name" to "$path".')),
+    );
+    await _loadAccountData();
   }
 
   /// Asks for a new name, then renames the folder [folderId] in the
