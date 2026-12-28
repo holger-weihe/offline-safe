@@ -391,13 +391,26 @@ extension _VaultCards on _AccountPasswordsScreenState {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 // Entry Details Section
-                Text(
-                  'Entry Details',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.grey.shade700,
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Entry Details',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.grey.shade700,
+                        ),
+                      ),
+                    ),
+                    // Edits go straight to Safeguard, so only online.
+                    if (!_isOfflineMode && _canEditAccount(account))
+                      TextButton.icon(
+                        onPressed: () => _editAccount(account),
+                        icon: const Icon(Icons.edit, size: 18),
+                        label: const Text('Edit'),
+                      ),
+                  ],
                 ),
                 const SizedBox(height: 8),
                 _buildDetailRow('Account Name', accountName, onCopied: onCopied),
@@ -826,6 +839,79 @@ extension _VaultCards on _AccountPasswordsScreenState {
     // Unknown node type
     appLog('[TREE] Unknown node type: $node');
     return SizedBox.shrink();
+  }
+
+  /// Personal accounts shared with the user by someone else are read-only.
+  bool _canEditAccount(Map<String, dynamic> account) {
+    final id = account['Id']?.toString() ?? '';
+    if (id.isEmpty) return false;
+    final full = _accountsById[id] ?? account;
+    return full['IsOwnedByMe'] != false && account['IsOwnedByMe'] != false;
+  }
+
+  /// Opens the edit screen and writes the changes to Safeguard. Afterwards
+  /// the vault is reloaded so the offline cache matches Safeguard again.
+  Future<void> _editAccount(Map<String, dynamic> account) async {
+    final id = account['Id']?.toString() ?? '';
+    final endpoint = _accountsData?.endpoint;
+    if (id.isEmpty || endpoint == null || _isOfflineMode) return;
+    final current = <String, dynamic>{...?_accountsById[id], ...account};
+
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => EditAccountScreen(
+          account: current,
+          onSave: (edit) => _saveAccountEdit(endpoint, id, current, edit),
+        ),
+      ),
+    );
+    if (saved != true || !mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Entry saved to Safeguard.')),
+    );
+    await _loadAccountData();
+  }
+
+  /// Returns null on success, otherwise a message for the edit screen.
+  Future<String?> _saveAccountEdit(
+    String endpoint,
+    String id,
+    Map<String, dynamic> current,
+    AccountEdit edit,
+  ) async {
+    try {
+      var updated = current;
+      if (edit.changes.isNotEmpty) {
+        updated = await _safeguardService.updateAccount(endpoint, id, edit.changes);
+        // Show the new values until the vault has reloaded.
+        current.addAll(edit.changes);
+        _accountsById[id]?.addAll(edit.changes);
+      }
+      if (edit.newPassword != null) {
+        await _safeguardService.setAccountPassword(endpoint, id, edit.newPassword!);
+      }
+
+      // Keep the offline password cache in step with Safeguard.
+      final password = edit.newPassword ?? _passwordCache[id]?['Password'] as String?;
+      if (password != null) {
+        DateTime? parse(dynamic v) => v is String ? DateTime.tryParse(v) : null;
+        await _safeguardService.cachePassword(
+          accountId: id,
+          accountName: (updated['Name'] ?? current['Name'] ?? '').toString(),
+          passwordValue: password,
+          usernameParam: widget.currentUsername,
+          accountExpirationDate: parse(updated['ExpirationDate'] ?? current['ExpirationDate']),
+          accountCreatedDate: parse(updated['CreatedDate'] ?? current['CreatedDate']),
+        );
+        _setState(() => _passwordCache[id] = {'Password': password});
+      }
+      return null;
+    } catch (e) {
+      appLog('[EDIT] Saving account $id failed: $e');
+      return loginErrorMessage(e);
+    }
   }
 
   Widget _buildDetailRow(String label, String value, {Function(String)? onCopied, bool isWarning = false}) {

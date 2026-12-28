@@ -871,6 +871,62 @@ class SafeguardService {
     }
   }
 
+  /// Change an account's fields in its vault.
+  ///
+  /// Safeguard's PUT replaces the whole account, so the current account is
+  /// read first and only the keys in [changes] are replaced: Name,
+  /// AccountName, Url, Notes and ExpirationDate (ISO 8601, or null for no
+  /// expiration). Returns the account as Safeguard saved it.
+  Future<Map<String, dynamic>> updateAccount(
+    String endpoint,
+    String accountId,
+    Map<String, dynamic> changes,
+  ) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+    final accountEndpoint = '${vaultType.accountsEndpoint}/$accountId';
+
+    final current = await executeApiRequest(
+      ApiRequest(method: HttpMethod.get, endpoint: accountEndpoint),
+    );
+    if (!current.isSuccess) {
+      throw Exception(current.errorMessage ?? 'Could not read the account (HTTP ${current.statusCode})');
+    }
+    final account = jsonDecode(current.body) as Map<String, dynamic>;
+    account.addAll(changes);
+
+    appLog('[EDIT] Updating ${vaultType.displayName} account $accountId: ${changes.keys.toList()}');
+    final response = await executeApiRequest(
+      ApiRequest(method: HttpMethod.put, endpoint: accountEndpoint, body: jsonEncode(account)),
+    );
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not save the account (HTTP ${response.statusCode})');
+    }
+    try {
+      final saved = jsonDecode(response.body);
+      if (saved is Map<String, dynamic>) return saved;
+    } catch (_) {
+      // An empty or non-JSON reply still means the save succeeded.
+    }
+    return account;
+  }
+
+  /// Set an account's password in its vault.
+  Future<void> setAccountPassword(String endpoint, String accountId, String password) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+    appLog('[EDIT] Setting the password of ${vaultType.displayName} account $accountId');
+    // The body is the password as a JSON string.
+    final response = await executeApiRequest(
+      ApiRequest(
+        method: HttpMethod.put,
+        endpoint: '${vaultType.accountsEndpoint}/$accountId/Password',
+        body: jsonEncode(password),
+      ),
+    );
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not save the password (HTTP ${response.statusCode})');
+    }
+  }
+
   /// Get current authentication token
   AuthToken? get currentToken => _currentToken;
 

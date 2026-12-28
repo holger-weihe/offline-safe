@@ -8,7 +8,9 @@ String maskPassword(String password) {
 }
 
 String formatDateTime(DateTime date) {
-  // Format: "March 24, 2026 at 5:00 PM"
+  // Shown in the device's local time; Safeguard sends UTC.
+  date = date.toLocal();
+  // Format: "2026-03-24 at 17:00"
   return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} at ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 }
 

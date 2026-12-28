@@ -1,0 +1,269 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../utils/password_generator.dart';
+import 'password_display.dart';
+
+/// What the user changed in [EditAccountScreen].
+class AccountEdit {
+  /// Changed fields only, keyed by Safeguard's names: Name, AccountName,
+  /// Url, Notes, ExpirationDate (ISO 8601 in UTC, or null to remove it).
+  final Map<String, dynamic> changes;
+
+  /// The new password, or null when the password is unchanged.
+  final String? newPassword;
+
+  const AccountEdit(this.changes, this.newPassword);
+
+  bool get isEmpty => changes.isEmpty && newPassword == null;
+}
+
+/// Edits one vault entry: its fields and, optionally, its password.
+///
+/// [onSave] writes the edit to Safeguard and returns null on success or an
+/// error message to show; the screen stays open on error so nothing typed is
+/// lost. The screen closes with `true` after a successful save.
+class EditAccountScreen extends StatefulWidget {
+  final Map<String, dynamic> account;
+  final Future<String?> Function(AccountEdit edit) onSave;
+
+  const EditAccountScreen({super.key, required this.account, required this.onSave});
+
+  @override
+  State<EditAccountScreen> createState() => _EditAccountScreenState();
+}
+
+class _EditAccountScreenState extends State<EditAccountScreen> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _name;
+  late final TextEditingController _accountName;
+  late final TextEditingController _url;
+  late final TextEditingController _notes;
+  final _password = TextEditingController();
+
+  DateTime? _originalExpiration;
+  DateTime? _expiration;
+  bool _changePassword = false;
+  bool _showPassword = false;
+  double _length = PasswordGenerator.defaultLength.toDouble();
+  bool _saving = false;
+  String? _error;
+
+  String _text(String key) => (widget.account[key] ?? '').toString();
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: _text('Name'));
+    _accountName = TextEditingController(text: _text('AccountName'));
+    _url = TextEditingController(text: _text('Url'));
+    _notes = TextEditingController(text: _text('Notes'));
+    final exp = widget.account['ExpirationDate'];
+    _originalExpiration = exp is String ? DateTime.tryParse(exp)?.toLocal() : null;
+    _expiration = _originalExpiration;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _accountName.dispose();
+    _url.dispose();
+    _notes.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  AccountEdit _collectEdit() {
+    final changes = <String, dynamic>{};
+    void textField(String key, TextEditingController c) {
+      if (c.text != _text(key)) changes[key] = c.text;
+    }
+
+    textField('Name', _name);
+    textField('AccountName', _accountName);
+    textField('Url', _url);
+    textField('Notes', _notes);
+    if (_expiration != _originalExpiration) {
+      changes['ExpirationDate'] = _expiration?.toUtc().toIso8601String();
+    }
+    return AccountEdit(changes, _changePassword ? _password.text : null);
+  }
+
+  Future<void> _save() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (!(_formKey.currentState?.validate() ?? false)) return;
+    final edit = _collectEdit();
+    if (edit.isEmpty) {
+      Navigator.of(context).pop(false);
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final error = await widget.onSave(edit);
+    if (!mounted) return;
+    if (error == null) {
+      Navigator.of(context).pop(true);
+    } else {
+      setState(() {
+        _saving = false;
+        _error = error;
+      });
+    }
+  }
+
+  Future<void> _pickExpiration() async {
+    final now = DateTime.now();
+    final initial = _expiration ?? now.add(const Duration(days: 90));
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(now.year - 5),
+      lastDate: DateTime(now.year + 50),
+    );
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(initial));
+    if (!mounted) return;
+    final t = time ?? TimeOfDay.fromDateTime(initial);
+    setState(() => _expiration = DateTime(date.year, date.month, date.day, t.hour, t.minute));
+  }
+
+  void _generate() {
+    setState(() {
+      _password.text = PasswordGenerator.generate(_length.round());
+      _showPassword = true;
+    });
+  }
+
+  String? _maxLength(String? value, int max) =>
+      (value?.length ?? 0) > max ? 'At most $max characters' : null;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Edit entry'),
+        actions: [
+          TextButton(
+            onPressed: _saving ? null : _save,
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+      body: AbsorbPointer(
+        absorbing: _saving,
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              if (_saving) const LinearProgressIndicator(),
+              if (_error != null)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.red.shade50,
+                    border: Border.all(color: Colors.red.shade200),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(_error!, style: TextStyle(color: Colors.red.shade800)),
+                ),
+              TextFormField(
+                controller: _name,
+                decoration: const InputDecoration(labelText: 'Name', border: OutlineInputBorder()),
+                validator: (v) => (v == null || v.trim().isEmpty) ? 'Enter a name' : _maxLength(v, 255),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _accountName,
+                decoration: const InputDecoration(labelText: 'Account Name', border: OutlineInputBorder()),
+                validator: (v) => _maxLength(v, 255),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _url,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(labelText: 'URL', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _notes,
+                minLines: 2,
+                maxLines: 6,
+                decoration: const InputDecoration(labelText: 'Notes', border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 12),
+              InputDecorator(
+                decoration: const InputDecoration(labelText: 'Expiration', border: OutlineInputBorder()),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(_expiration == null ? 'No expiration' : formatDateTime(_expiration!)),
+                    ),
+                    TextButton(onPressed: _pickExpiration, child: const Text('Set')),
+                    if (_expiration != null)
+                      TextButton(
+                        onPressed: () => setState(() => _expiration = null),
+                        child: const Text('Clear'),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Change password'),
+                value: _changePassword,
+                onChanged: (v) => setState(() => _changePassword = v),
+              ),
+              if (_changePassword) ...[
+                TextFormField(
+                  controller: _password,
+                  obscureText: !_showPassword,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  style: const TextStyle(fontFamily: 'monospace'),
+                  decoration: InputDecoration(
+                    labelText: 'New password',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      tooltip: _showPassword ? 'Hide password' : 'Show password',
+                      icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
+                      onPressed: () => setState(() => _showPassword = !_showPassword),
+                    ),
+                  ),
+                  validator: (v) => (v == null || v.isEmpty) ? 'Enter or generate a password' : null,
+                ),
+                const SizedBox(height: 12),
+                Text('Length: ${_length.round()} characters'),
+                Slider(
+                  value: _length,
+                  min: PasswordGenerator.minLength.toDouble(),
+                  max: PasswordGenerator.maxLength.toDouble(),
+                  divisions: PasswordGenerator.maxLength - PasswordGenerator.minLength,
+                  label: '${_length.round()}',
+                  onChanged: (v) => setState(() => _length = v),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _generate,
+                    icon: const Icon(Icons.casino),
+                    label: const Text('Generate'),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'Letters, digits and special characters (no umlauts or other '
+                  'language-specific characters).',
+                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -16,6 +16,7 @@ import '../services/certificate_service.dart';
 import 'setup_screen.dart';
 import '../widgets/password_display.dart';
 import '../widgets/safeguard_password_dialog.dart';
+import '../widgets/edit_account_screen.dart';
 
 part 'account_passwords/auth.dart';
 part 'account_passwords/offline.dart';
