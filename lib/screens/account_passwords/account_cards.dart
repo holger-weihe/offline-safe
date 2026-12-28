@@ -411,6 +411,11 @@ extension _VaultCards on _AccountPasswordsScreenState {
                         label: const Text('Edit'),
                       ),
                       IconButton(
+                        tooltip: 'Share entry',
+                        onPressed: () => _shareAccount(account),
+                        icon: const Icon(Icons.share_outlined),
+                      ),
+                      IconButton(
                         tooltip: 'Delete entry',
                         onPressed: () => _deleteAccount(account),
                         icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
@@ -942,6 +947,30 @@ extension _VaultCards on _AccountPasswordsScreenState {
       }
       return loginErrorMessage(e);
     }
+  }
+
+  /// Opens the share screen for an entry. Shares change in Safeguard right
+  /// away; if anything changed, the vault is reloaded afterwards so the
+  /// entry's shared state is current.
+  Future<void> _shareAccount(Map<String, dynamic> account) async {
+    final id = account['Id']?.toString() ?? '';
+    final endpoint = _accountsData?.endpoint;
+    if (id.isEmpty || endpoint == null || _isOfflineMode) return;
+    final name = (account['Name'] ?? _accountsById[id]?['Name'] ?? 'this entry').toString();
+
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => ShareAccountScreen(
+          accountName: name,
+          loadShares: () => _safeguardService.getAccountShares(endpoint, id),
+          loadCandidates: _safeguardService.getShareCandidates,
+          onAdd: (user) => _safeguardService.addAccountShare(endpoint, id, user.id),
+          onRemove: (share) => _safeguardService.removeAccountShare(endpoint, id, share),
+        ),
+      ),
+    );
+    if (changed == true && mounted) await _loadAccountData();
   }
 
   /// Asks for confirmation, then deletes the entry in Safeguard and from the

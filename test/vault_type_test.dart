@@ -130,4 +130,52 @@ void main() {
       expect(root['folderName'], 'Personal Vault');
     });
   });
+
+  group('shares', () {
+    test('parses Enterprise shares as Safeguard returns them', () {
+      // Shape of the reply from the test appliance for an Enterprise entry.
+      final shares = parseEnterpriseShares([
+        {
+          'DisplayName': 'Test Me',
+          'Id': 7,
+          'IdentityProviderName': 'Local',
+          'Name': 'testme',
+          'PrincipalKind': 'User',
+          'ShareExpirationDate': null,
+        },
+        {
+          'DisplayName': 'Admins',
+          'Id': 3,
+          'Name': 'Admins',
+          'PrincipalKind': 'Group',
+          'ShareExpirationDate': '2027-01-31T23:00:00Z',
+        },
+      ]);
+      expect(shares, hasLength(2));
+      expect(shares[0].id, 7);
+      expect(shares[0].label, 'Test Me (testme)');
+      expect(shares[0].isGroup, isFalse);
+      expect(shares[0].expires, isNull);
+      expect(shares[1].isGroup, isTrue);
+      expect(shares[1].label, 'Admins');
+      expect(shares[1].expires, DateTime.utc(2027, 1, 31, 23));
+    });
+
+    test('reads a Personal entry\'s share from its own fields', () {
+      final shares = parsePersonalShares({
+        'Id': 4,
+        'Name': 'mine',
+        'SharedWithId': 1,
+        'SharedWithUser': {'Id': 1, 'Name': 'sglocaladmin', 'DisplayName': 'sglocaladmin'},
+        'ShareExpirationDate': null,
+      });
+      expect(shares.single.id, 1);
+      expect(shares.single.label, 'sglocaladmin');
+    });
+
+    test('an unshared Personal entry has no shares', () {
+      expect(parsePersonalShares({'Id': 4, 'SharedWithId': null}), isEmpty);
+      expect(parseEnterpriseShares('not a list'), isEmpty);
+    });
+  });
 }

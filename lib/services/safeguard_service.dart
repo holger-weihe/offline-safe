@@ -964,6 +964,93 @@ class SafeguardService {
     }
   }
 
+  /// The users and groups a vault entry is shared with.
+  ///
+  /// Enterprise entries list their shares at `{id}/Shares`. A Personal entry
+  /// carries its share in its own `SharedWithId` and `SharedWithUser` fields.
+  Future<List<VaultShare>> getAccountShares(String endpoint, String accountId) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+    final path = vaultType == VaultType.enterprise
+        ? '${vaultType.accountsEndpoint}/$accountId/Shares'
+        : '${vaultType.accountsEndpoint}/$accountId';
+    final response = await executeApiRequest(ApiRequest(method: HttpMethod.get, endpoint: path));
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not read the shares (HTTP ${response.statusCode})');
+    }
+    final data = jsonDecode(response.body);
+    return vaultType == VaultType.enterprise
+        ? parseEnterpriseShares(data)
+        : parsePersonalShares(data);
+  }
+
+  /// The users an entry can be shared with, as Safeguard offers them to the
+  /// current user. The same list serves both vault types.
+  Future<List<VaultShare>> getShareCandidates() async {
+    final response = await executeApiRequest(ApiRequest(
+      method: HttpMethod.get,
+      endpoint: '${VaultType.personal.accountsEndpoint}/ShareWithUsers',
+    ));
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not read the users (HTTP ${response.statusCode})');
+    }
+    final data = jsonDecode(response.body);
+    if (data is! List) return const [];
+    return [
+      for (final user in data)
+        if (user is Map<String, dynamic> && user['Id'] is int)
+          VaultShare(
+            id: user['Id'] as int,
+            name: (user['Name'] ?? '').toString(),
+            displayName: (user['DisplayName'] ?? user['Name'] ?? '').toString(),
+          ),
+    ];
+  }
+
+  /// Shares a vault entry with the user [userId].
+  Future<void> addAccountShare(String endpoint, String accountId, int userId) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+    appLog('[SHARE] Sharing ${vaultType.displayName} account $accountId with user $userId');
+    final request = vaultType == VaultType.enterprise
+        ? ApiRequest(
+            method: HttpMethod.post,
+            endpoint: '${vaultType.accountsEndpoint}/$accountId/Shares/Add',
+            body: jsonEncode([
+              {'Id': userId, 'PrincipalKind': 'User'}
+            ]),
+          )
+        : ApiRequest(
+            method: HttpMethod.post,
+            endpoint: '${vaultType.accountsEndpoint}/$accountId/Share',
+            body: jsonEncode({'SharedWithId': userId}),
+          );
+    final response = await executeApiRequest(request);
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not share the entry (HTTP ${response.statusCode})');
+    }
+  }
+
+  /// Stops sharing a vault entry with [share].
+  Future<void> removeAccountShare(String endpoint, String accountId, VaultShare share) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+    appLog('[SHARE] Unsharing ${vaultType.displayName} account $accountId from ${share.kind} ${share.id}');
+    final request = vaultType == VaultType.enterprise
+        ? ApiRequest(
+            method: HttpMethod.post,
+            endpoint: '${vaultType.accountsEndpoint}/$accountId/Shares/Remove',
+            body: jsonEncode([
+              {'Id': share.id, 'PrincipalKind': share.kind}
+            ]),
+          )
+        : ApiRequest(
+            method: HttpMethod.delete,
+            endpoint: '${vaultType.accountsEndpoint}/$accountId/Share/${share.id}',
+          );
+    final response = await executeApiRequest(request);
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not stop sharing (HTTP ${response.statusCode})');
+    }
+  }
+
   /// Get current authentication token
   AuthToken? get currentToken => _currentToken;
 
@@ -1407,6 +1494,69 @@ class AccountsDataResponse {
     this.treeData,
     this.vaultType,
   });
+}
+
+/// A user or group a vault entry is shared with, or a user it can be shared
+/// with.
+class VaultShare {
+  const VaultShare({
+    required this.id,
+    required this.name,
+    required this.displayName,
+    this.kind = 'User',
+    this.expires,
+  });
+
+  final int id;
+  final String name;
+  final String displayName;
+
+  /// Safeguard's `PrincipalKind`: `User` or `Group`.
+  final String kind;
+
+  /// When the share ends, or null if it does not.
+  final DateTime? expires;
+
+  bool get isGroup => kind == 'Group';
+
+  /// "Display Name (name)", or just one of them when they are the same.
+  String get label =>
+      displayName.isEmpty || displayName == name ? name : '$displayName ($name)';
+}
+
+/// Shares from `Me/EnterpriseAccounts/{id}/Shares`.
+List<VaultShare> parseEnterpriseShares(dynamic data) {
+  if (data is! List) return const [];
+  return [
+    for (final share in data)
+      if (share is Map<String, dynamic> && share['Id'] is int)
+        VaultShare(
+          id: share['Id'] as int,
+          name: (share['Name'] ?? '').toString(),
+          displayName: (share['DisplayName'] ?? share['Name'] ?? '').toString(),
+          kind: (share['PrincipalKind'] ?? 'User').toString(),
+          expires: DateTime.tryParse((share['ShareExpirationDate'] ?? '').toString()),
+        ),
+  ];
+}
+
+/// The share of a Personal entry, from its `SharedWithId` and
+/// `SharedWithUser` fields.
+List<VaultShare> parsePersonalShares(dynamic account) {
+  if (account is! Map<String, dynamic>) return const [];
+  final id = account['SharedWithId'];
+  if (id is! int) return const [];
+  final user = account['SharedWithUser'];
+  final name = user is Map ? (user['Name'] ?? '').toString() : '';
+  final displayName = user is Map ? (user['DisplayName'] ?? user['Name'] ?? '').toString() : '';
+  return [
+    VaultShare(
+      id: id,
+      name: name.isEmpty ? 'User $id' : name,
+      displayName: displayName,
+      expires: DateTime.tryParse((account['ShareExpirationDate'] ?? '').toString()),
+    ),
+  ];
 }
 
 /// The two password vault types of a Safeguard appliance. Only one is
