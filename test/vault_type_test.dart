@@ -198,4 +198,27 @@ void main() {
       expect(parseEnterpriseShares('not a list'), isEmpty);
     });
   });
+
+  group('shareRequestBody', () {
+    const user = VaultShare(id: 7, name: 'testme', displayName: 'Test Me');
+    const group = VaultShare(id: 11, name: 'sharegroup', displayName: 'sharegroup', kind: 'Group');
+    final end = DateTime.utc(2027, 1, 15, 17, 30);
+
+    test('without an end date leaves the default to Safeguard', () {
+      expect(shareRequestBody(user, VaultType.personal, null), {'SharedWithId': 7});
+      expect(shareRequestBody(group, VaultType.enterprise, null), {'Id': 11, 'PrincipalKind': 'Group'});
+    });
+
+    test('sends the end date in UTC for both vault types', () {
+      expect(shareRequestBody(user, VaultType.personal, end), {
+        'SharedWithId': 7,
+        'ShareExpirationDate': '2027-01-15T17:30:00.000Z',
+      });
+      expect(shareRequestBody(user, VaultType.enterprise, end.toLocal()), {
+        'Id': 7,
+        'PrincipalKind': 'User',
+        'ShareExpirationDate': '2027-01-15T17:30:00.000Z',
+      });
+    });
+  });
 }

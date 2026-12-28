@@ -14,13 +14,20 @@ class ShareAccountScreen extends StatefulWidget {
     required this.loadCandidates,
     required this.onAdd,
     required this.onRemove,
+    this.singleShare = false,
   });
 
   final String accountName;
   final Future<List<VaultShare>> Function() loadShares;
   final Future<List<VaultShare>> Function() loadCandidates;
-  final Future<void> Function(VaultShare target) onAdd;
+  /// Shares the entry with [target]. [expires] is the end of the share, or
+  /// null to let Safeguard apply its default period.
+  final Future<void> Function(VaultShare target, DateTime? expires) onAdd;
   final Future<void> Function(VaultShare share) onRemove;
+
+  /// True for Personal entries: Safeguard keeps one share per entry, and
+  /// sharing with someone else replaces the current share.
+  final bool singleShare;
 
   @override
   State<ShareAccountScreen> createState() => _ShareAccountScreenState();
@@ -139,14 +146,129 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
       ),
     );
     if (user == null || !mounted) return;
-    await _run(() => widget.onAdd(user), 'Shared with ${user.label}.');
+    if (widget.singleShare && _shares.isNotEmpty) {
+      final current = _shares.map((s) => s.label).join(', ');
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Replace share'),
+          content: Text(
+            'A Personal entry can be shared with one user only. Sharing '
+            '"${widget.accountName}" with ${user.label} stops sharing it with $current.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Replace'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    if (!mounted) return;
+    final until = await _askShareEnd(user);
+    if (until == null || !mounted) return;
+    final expires = until.date;
+    await _run(
+      () => widget.onAdd(user, expires),
+      expires == null ? 'Shared with ${user.label}.' : 'Shared with ${user.label} ${_formatExpiry(expires)}.',
+    );
   }
 
-  String _formatExpiry(DateTime date) {
+  /// Asks when the new share should end. Returns null if the user cancels;
+  /// otherwise a [_ShareEnd] whose date is null for Safeguard's default.
+  Future<_ShareEnd?> _askShareEnd(VaultShare target) {
+    DateTime? expires;
+    return showDialog<_ShareEnd>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text('Share with ${target.label}'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Share ends'),
+              const SizedBox(height: 4),
+              Text(
+                expires == null ? 'Safeguard default' : _formatDate(expires!),
+                style: Theme.of(dialogContext).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                children: [
+                  TextButton.icon(
+                    icon: const Icon(Icons.event),
+                    label: const Text('Set date'),
+                    onPressed: () async {
+                      final picked = await _pickShareEnd(dialogContext, expires);
+                      if (picked != null) setDialogState(() => expires = picked);
+                    },
+                  ),
+                  if (expires != null)
+                    TextButton(
+                      onPressed: () => setDialogState(() => expires = null),
+                      child: const Text('Use default'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(dialogContext).pop(_ShareEnd(expires)),
+              child: const Text('Share'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Date and time picker for the end of a share. Only future times count.
+  Future<DateTime?> _pickShareEnd(BuildContext dialogContext, DateTime? current) async {
+    final now = DateTime.now();
+    final initial = current ?? now.add(const Duration(days: 7));
+    final date = await showDatePicker(
+      context: dialogContext,
+      initialDate: initial,
+      firstDate: DateTime(now.year, now.month, now.day),
+      lastDate: DateTime(now.year + 10),
+    );
+    if (date == null || !dialogContext.mounted) return null;
+    final time = await showTimePicker(
+      context: dialogContext,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (!dialogContext.mounted) return null;
+    final t = time ?? TimeOfDay.fromDateTime(initial);
+    final picked = DateTime(date.year, date.month, date.day, t.hour, t.minute);
+    if (!picked.isAfter(DateTime.now())) {
+      ScaffoldMessenger.of(dialogContext).showSnackBar(
+        const SnackBar(content: Text('The share must end in the future.')),
+      );
+      return null;
+    }
+    return picked;
+  }
+
+  String _formatDate(DateTime date) {
     final d = date.toLocal();
     String two(int n) => n.toString().padLeft(2, '0');
-    return 'until ${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+    return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
   }
+
+  String _formatExpiry(DateTime date) => 'until ${_formatDate(date)}';
 
   @override
   Widget build(BuildContext context) {
@@ -233,4 +355,10 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
       ],
     );
   }
+}
+
+/// The end chosen for a new share; [date] is null for Safeguard's default.
+class _ShareEnd {
+  const _ShareEnd(this.date);
+  final DateTime? date;
 }

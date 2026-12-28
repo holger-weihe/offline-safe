@@ -1020,24 +1020,26 @@ class SafeguardService {
   }
 
   /// Shares a vault entry with [target], a user or (Enterprise only) a group.
-  Future<void> addAccountShare(String endpoint, String accountId, VaultShare target) async {
+  ///
+  /// [expires] sets when the share ends. Without it Safeguard applies its
+  /// default period (one day for Personal entries on the test appliance).
+  Future<void> addAccountShare(String endpoint, String accountId, VaultShare target, {DateTime? expires}) async {
     final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
     if (target.isGroup && vaultType != VaultType.enterprise) {
       throw Exception('Personal Vault entries can only be shared with users.');
     }
-    appLog('[SHARE] Sharing ${vaultType.displayName} account $accountId with ${target.kind} ${target.id}');
+    appLog('[SHARE] Sharing ${vaultType.displayName} account $accountId with ${target.kind} ${target.id}'
+        '${expires == null ? '' : ' until ${expires.toUtc().toIso8601String()}'}');
     final request = vaultType == VaultType.enterprise
         ? ApiRequest(
             method: HttpMethod.post,
             endpoint: '${vaultType.accountsEndpoint}/$accountId/Shares/Add',
-            body: jsonEncode([
-              {'Id': target.id, 'PrincipalKind': target.kind}
-            ]),
+            body: jsonEncode([shareRequestBody(target, vaultType, expires)]),
           )
         : ApiRequest(
             method: HttpMethod.post,
             endpoint: '${vaultType.accountsEndpoint}/$accountId/Share',
-            body: jsonEncode({'SharedWithId': target.id}),
+            body: jsonEncode(shareRequestBody(target, vaultType, expires)),
           );
     final response = await executeApiRequest(request);
     if (!response.isSuccess) {
@@ -1570,6 +1572,17 @@ List<VaultShare> parseEnterpriseShares(dynamic data) {
           expires: DateTime.tryParse((share['ShareExpirationDate'] ?? '').toString()),
         ),
   ];
+}
+
+/// The JSON body that shares an entry with [target]: one element of the
+/// Enterprise `Shares/Add` list, or the Personal `Share` object. [expires]
+/// is sent in UTC; without it Safeguard applies its default period.
+Map<String, dynamic> shareRequestBody(VaultShare target, VaultType vaultType, DateTime? expires) {
+  final body = vaultType == VaultType.enterprise
+      ? <String, dynamic>{'Id': target.id, 'PrincipalKind': target.kind}
+      : <String, dynamic>{'SharedWithId': target.id};
+  if (expires != null) body['ShareExpirationDate'] = expires.toUtc().toIso8601String();
+  return body;
 }
 
 /// The share of a Personal entry, from its `SharedWithId` and
