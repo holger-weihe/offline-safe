@@ -102,6 +102,10 @@ extension _VaultAuth on _AccountPasswordsScreenState {
   /// Ask the user for their Safeguard password. Returns null if cancelled.
   Future<String?> _promptForSafeguardPassword(String username) async {
     if (!mounted) return null;
+    // Drop focus first: when the dialog closes, Flutter gives focus back to
+    // whatever had it before, and if that was the search field the keyboard
+    // pops up over the vault while it loads.
+    FocusManager.instance.primaryFocus?.unfocus();
     return showDialog<String>(
       context: context,
       barrierDismissible: false,
