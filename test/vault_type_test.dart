@@ -81,4 +81,53 @@ void main() {
       expect(buildFlatVaultTree(VaultType.enterprise, [{'Name': 'no id'}]), isNull);
     });
   });
+
+  group('completeVaultTree', () {
+    Map<String, dynamic> stored() => {
+          'tree': [
+            {
+              'folderId': 'f1',
+              'folderName': 'Unternehmens-Vault',
+              'children': [
+                {'parentId': 'f1', 'enterpriseAccountId': 1},
+                {
+                  'folderId': 'f2',
+                  'folderName': 'Sub',
+                  'children': [
+                    {'parentId': 'f2', 'enterpriseAccountId': 2},
+                  ],
+                },
+              ],
+            },
+          ],
+        };
+
+    test('keeps the stored tree when it lists every account', () {
+      final tree = completeVaultTree(VaultType.enterprise, stored(), [
+        {'Id': 1},
+        {'Id': 2},
+      ]);
+      expect(tree, stored());
+    });
+
+    test('adds accounts missing from the tree to the top folder', () {
+      final tree = completeVaultTree(VaultType.enterprise, stored(), [
+        {'Id': 1},
+        {'Id': 2},
+        {'Id': 9},
+      ]);
+      final top = (tree!['tree'] as List).first as Map<String, dynamic>;
+      final children = top['children'] as List;
+      expect(children.length, 3);
+      expect(children.last, {'parentId': 'f1', 'enterpriseAccountId': 9});
+    });
+
+    test('builds a flat tree without a stored tree', () {
+      final tree = completeVaultTree(VaultType.personal, null, [
+        {'Id': 5},
+      ]);
+      final root = (tree!['tree'] as List).single as Map<String, dynamic>;
+      expect(root['folderName'], 'Personal Vault');
+    });
+  });
 }

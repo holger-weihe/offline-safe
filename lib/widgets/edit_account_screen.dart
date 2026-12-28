@@ -26,7 +26,16 @@ class EditAccountScreen extends StatefulWidget {
   final Map<String, dynamic> account;
   final Future<String?> Function(AccountEdit edit) onSave;
 
-  const EditAccountScreen({super.key, required this.account, required this.onSave});
+  /// True to create a new entry: the fields start empty and the password
+  /// section starts open.
+  final bool isNew;
+
+  const EditAccountScreen({
+    super.key,
+    required this.account,
+    required this.onSave,
+    this.isNew = false,
+  });
 
   @override
   State<EditAccountScreen> createState() => _EditAccountScreenState();
@@ -65,6 +74,13 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
     final exp = widget.account['ExpirationDate'];
     _originalExpiration = exp is String ? DateTime.tryParse(exp)?.toLocal() : null;
     _expiration = _originalExpiration;
+    _changePassword = widget.isNew;
+    if (widget.isNew) {
+      // Start a new entry with a generated password; the user can change it.
+      _password.text = PasswordGenerator.generate(_length.round());
+      _generated = true;
+      _showPassword = true;
+    }
   }
 
   @override
@@ -159,7 +175,7 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Edit entry'),
+        title: Text(widget.isNew ? 'New entry' : 'Edit entry'),
         actions: [
           TextButton(
             onPressed: _saving ? null : _save,
@@ -230,7 +246,7 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
               const SizedBox(height: 16),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Change password'),
+                title: Text(widget.isNew ? 'Set password' : 'Change password'),
                 value: _changePassword,
                 onChanged: (v) => setState(() => _changePassword = v),
               ),

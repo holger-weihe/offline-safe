@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
@@ -718,11 +719,11 @@ class SafeguardService {
       appLog('[ACCOUNTS] User DisplayName from API: ${userData['DisplayName'] ?? userData['Name'] ?? "UNKNOWN"}');
       
       // An appliance has either the Enterprise or the Personal Password Vault
-      // enabled, never both, and an administrator can switch at any time.
-      // Try the type that worked last time first, then the other one.
-      final order = _lastVaultType == VaultType.personal
-          ? [VaultType.personal, VaultType.enterprise]
-          : [VaultType.enterprise, VaultType.personal];
+      // enabled, and an administrator can switch at any time. The Enterprise
+      // endpoint answers 400 ("not enabled") while Personal mode is on, but
+      // the Personal endpoint still answers while Enterprise mode is on, so
+      // always try Enterprise first.
+      const order = [VaultType.enterprise, VaultType.personal];
       VaultType? vaultType;
       ApiResponse? accountsResponse;
       final failures = <VaultType, ApiResponse>{};
@@ -788,7 +789,9 @@ class SafeguardService {
       // vault where the user made no folders), build the same shape Safeguard
       // stores: one folder named after the vault holding every account. The
       // tree view and the offline cache then work the same for both types.
-      final tree = treeData ?? buildFlatVaultTree(vaultType, accounts);
+      // An entry created without a folder (for example from this app) is
+      // not in the stored folder tree; add it to the top folder so it shows.
+      final tree = completeVaultTree(vaultType, treeData, accounts);
       if (accounts.isNotEmpty) {
         final accountIds = accounts.take(5).map((a) => (a is Map ? a['Id'] ?? a['id'] : 'unknown')).toList();
         appLog('[ACCOUNTS] Account IDs (first 5): $accountIds');
@@ -924,6 +927,40 @@ class SafeguardService {
     );
     if (!response.isSuccess) {
       throw Exception(response.errorMessage ?? 'Could not save the password (HTTP ${response.statusCode})');
+    }
+  }
+
+  /// Creates a vault entry in the vault type [endpoint] belongs to and
+  /// returns it as Safeguard stored it, including its new `Id`.
+  Future<Map<String, dynamic>> createAccount(String endpoint, Map<String, dynamic> fields) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+    appLog('[EDIT] Creating ${vaultType.displayName} account: ${fields.keys.toList()}');
+    final response = await executeApiRequest(
+      ApiRequest(
+        method: HttpMethod.post,
+        endpoint: vaultType.accountsEndpoint,
+        body: jsonEncode(fields),
+      ),
+    );
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not create the entry (HTTP ${response.statusCode})');
+    }
+    final created = jsonDecode(response.body);
+    if (created is! Map<String, dynamic> || created['Id'] == null) {
+      throw Exception('Safeguard did not return the new entry.');
+    }
+    return created;
+  }
+
+  /// Deletes a vault entry from the vault type [endpoint] belongs to.
+  Future<void> deleteAccount(String endpoint, String accountId) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
+    appLog('[EDIT] Deleting ${vaultType.displayName} account $accountId');
+    final response = await executeApiRequest(
+      ApiRequest(method: HttpMethod.delete, endpoint: '${vaultType.accountsEndpoint}/$accountId'),
+    );
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not delete the entry (HTTP ${response.statusCode})');
     }
   }
 
@@ -1428,6 +1465,45 @@ Map<String, dynamic>? buildFlatVaultTree(VaultType type, List<dynamic> accounts)
       {'folderId': 'root', 'folderName': type.displayName, 'children': children},
     ],
   };
+}
+
+/// The folder tree to show: [treeData] (Safeguard's stored folder tree) with
+/// every account in [accounts] that it does not mention added to its first
+/// top-level folder, or a flat tree from [buildFlatVaultTree] when there is
+/// no stored tree or it has no top-level folder.
+Map<String, dynamic>? completeVaultTree(
+  VaultType type,
+  Map<String, dynamic>? treeData,
+  List<dynamic> accounts,
+) {
+  final roots = treeData?['tree'];
+  if (roots is! List) return buildFlatVaultTree(type, accounts);
+  final topFolder = roots.whereType<Map<String, dynamic>>().firstWhereOrNull((n) => n.containsKey('folderId'));
+  if (topFolder == null) return buildFlatVaultTree(type, accounts);
+
+  final listed = <String>{};
+  void collect(List<dynamic> nodes) {
+    for (final node in nodes.whereType<Map<String, dynamic>>()) {
+      final id = node['enterpriseAccountId'] ?? node['accountId'];
+      if (id != null) listed.add(id.toString());
+      if (node['children'] is List) collect(node['children'] as List);
+    }
+  }
+
+  collect(roots);
+  final missing = accounts
+      .whereType<Map<String, dynamic>>()
+      .map((a) => a['Id'] ?? a['id'])
+      .where((id) => id != null && !listed.contains(id.toString()))
+      .toList();
+  if (missing.isEmpty) return treeData;
+
+  final children = [...?(topFolder['children'] as List?)];
+  for (final id in missing) {
+    children.add({'parentId': topFolder['folderId'], 'enterpriseAccountId': id});
+  }
+  topFolder['children'] = children;
+  return treeData;
 }
 
 /// Error message when neither vault type could be read.

@@ -524,10 +524,22 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     );
   }
 
+  /// Room below the last entry so the "Add entry" button does not cover it.
+  EdgeInsets get _listBottomPadding =>
+      EdgeInsets.only(bottom: _isOfflineMode ? 0 : 88);
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       // AppBar is handled by main.dart in the parent scaffold
+      // New entries go straight to Safeguard, so only online.
+      floatingActionButton: !_isOfflineMode && _accountsData != null && !_isLoading
+          ? FloatingActionButton.extended(
+              onPressed: _addAccount,
+              icon: const Icon(Icons.add),
+              label: const Text('Add entry'),
+            )
+          : null,
       body: Column(
         children: [
           // Offline/Online toggle
@@ -627,8 +639,8 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
           // Content - show list or tree based on mode
           Expanded(
             child: _isListViewMode
-                ? SingleChildScrollView(child: _buildAccountListSection())
-                : SingleChildScrollView(child: _buildTreeViewSection()),
+                ? SingleChildScrollView(padding: _listBottomPadding, child: _buildAccountListSection())
+                : SingleChildScrollView(padding: _listBottomPadding, child: _buildTreeViewSection()),
           ),
         ],
       ),

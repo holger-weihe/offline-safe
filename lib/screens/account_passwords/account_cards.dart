@@ -404,12 +404,18 @@ extension _VaultCards on _AccountPasswordsScreenState {
                       ),
                     ),
                     // Edits go straight to Safeguard, so only online.
-                    if (!_isOfflineMode && _canEditAccount(account))
+                    if (!_isOfflineMode && _canEditAccount(account)) ...[
                       TextButton.icon(
                         onPressed: () => _editAccount(account),
                         icon: const Icon(Icons.edit, size: 18),
                         label: const Text('Edit'),
                       ),
+                      IconButton(
+                        tooltip: 'Delete entry',
+                        onPressed: () => _deleteAccount(account),
+                        icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 8),
@@ -870,6 +876,125 @@ extension _VaultCards on _AccountPasswordsScreenState {
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Entry saved to Safeguard.')),
+    );
+    await _loadAccountData();
+  }
+
+  /// Opens an empty edit screen and creates the entry in Safeguard.
+  Future<void> _addAccount() async {
+    final endpoint = _accountsData?.endpoint;
+    if (endpoint == null || _isOfflineMode) return;
+
+    String? warning;
+    final saved = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => EditAccountScreen(
+          account: const {},
+          isNew: true,
+          onSave: (edit) => _saveNewAccount(endpoint, edit, (w) => warning = w),
+        ),
+      ),
+    );
+    if (saved != true || !mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(warning ?? 'Entry added to Safeguard.')),
+    );
+    await _loadAccountData();
+  }
+
+  /// Returns null on success, otherwise a message for the edit screen.
+  /// [onWarning] gets a message when the entry was created but its password
+  /// could not be set.
+  Future<String?> _saveNewAccount(
+    String endpoint,
+    AccountEdit edit,
+    void Function(String) onWarning,
+  ) async {
+    String? createdId;
+    try {
+      final created = await _safeguardService.createAccount(endpoint, edit.changes);
+      createdId = created['Id'].toString();
+      if (edit.newPassword != null && edit.newPassword!.isNotEmpty) {
+        await _safeguardService.setAccountPassword(endpoint, createdId, edit.newPassword!);
+        DateTime? parse(dynamic v) => v is String ? DateTime.tryParse(v) : null;
+        await _safeguardService.cachePassword(
+          accountId: createdId,
+          accountName: (created['Name'] ?? '').toString(),
+          passwordValue: edit.newPassword!,
+          usernameParam: widget.currentUsername,
+          accountExpirationDate: parse(created['ExpirationDate']),
+          accountCreatedDate: parse(created['CreatedDate']),
+        );
+        final id = createdId;
+        _setState(() => _passwordCache[id] = {'Password': edit.newPassword});
+      }
+      return null;
+    } catch (e) {
+      appLog('[EDIT] Creating an entry failed: $e');
+      if (createdId != null) {
+        // The entry exists but its password could not be set. Close the
+        // screen so a second Save does not create a duplicate, and say so.
+        onWarning('Entry added, but its password could not be set: '
+            '${loginErrorMessage(e)} Use Edit to set it.');
+        return null;
+      }
+      return loginErrorMessage(e);
+    }
+  }
+
+  /// Asks for confirmation, then deletes the entry in Safeguard and from the
+  /// offline cache.
+  Future<void> _deleteAccount(Map<String, dynamic> account) async {
+    final id = account['Id']?.toString() ?? '';
+    final endpoint = _accountsData?.endpoint;
+    if (id.isEmpty || endpoint == null || _isOfflineMode) return;
+    final name = (account['Name'] ?? _accountsById[id]?['Name'] ?? 'this entry').toString();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Delete entry'),
+        content: Text('Delete "$name" and its password from Safeguard? This cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    try {
+      await _safeguardService.deleteAccount(endpoint, id);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete "$name": ${loginErrorMessage(e)}')),
+      );
+      return;
+    }
+
+    if (widget.currentUsername != null) {
+      await _databaseService.deleteCachedPassword(widget.currentUsername!, id);
+    }
+    _setState(() {
+      _passwordCache.remove(id);
+      _accountsById.remove(id);
+    });
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Deleted "$name".')),
     );
     await _loadAccountData();
   }
