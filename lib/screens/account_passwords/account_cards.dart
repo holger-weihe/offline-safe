@@ -129,7 +129,8 @@ extension _VaultCards on _AccountPasswordsScreenState {
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       child: ExpansionTile(
-        initiallyExpanded: _accountListExpanded,
+        // The list is the only view of a Personal vault, so start it open.
+        initiallyExpanded: _accountListExpanded || _isPersonalVault,
         onExpansionChanged: (expanded) {
           _setState(() {
             _accountListExpanded = expanded;

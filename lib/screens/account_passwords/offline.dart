@@ -515,6 +515,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
             // Restore online data if available
             if (freshAccountsData != null) {
               _accountsData = freshAccountsData;
+              _rememberVaultType(freshAccountsData);
               _accountsById.addAll(freshAccountsById);
             }
           });
@@ -580,6 +581,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
           
           _setState(() {
             _accountsData = accountsData;
+            _rememberVaultType(accountsData);
             _isLoading = false;
             _expandedNodes.clear(); // Clear old expansion state
             _expandedNodes['root'] = true;
@@ -710,6 +712,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
         appLog('[SYNC_OFFLINE] Using fresh online data, skipping authentication');
         // Set the fresh data as our working data
         _accountsData = freshData;
+        _rememberVaultType(freshData);
         if (freshAccountsById != null) {
           _accountsById.clear();
           _accountsById.addAll(freshAccountsById);

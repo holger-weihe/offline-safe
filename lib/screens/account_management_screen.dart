@@ -6,6 +6,7 @@ import '../services/user_auth_service.dart';
 import '../services/database_service.dart';
 import '../services/certificate_service.dart';
 import '../services/configuration_manager.dart';
+import '../services/vault_type_store.dart';
 import '../services/biometric_auth_service.dart';
 import '../services/avatar_service.dart';
 import '../services/data_encryption_service.dart';
@@ -306,6 +307,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         // Delete all user-specific data
         await _certificateService.deleteCertificates(username: username);
         await _configManager.deleteConfig(username: username);
+        await VaultTypeStore().delete(username);
         await _avatarService.deleteAvatar(username);
         await DataEncryptionService().deleteKey(username);
 

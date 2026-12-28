@@ -422,6 +422,7 @@ extension _VaultData on _AccountPasswordsScreenState {
 
       _setState(() {
         _accountsData = accountsData;
+        _rememberVaultType(accountsData);
         _isLoading = false;
         // Expand the root folder by default
         _expandedNodes['root'] = true;

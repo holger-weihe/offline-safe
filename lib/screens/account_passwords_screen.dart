@@ -7,6 +7,7 @@ import '../models/cached_account.dart';
 import '../models/auth_token.dart';
 import '../services/configuration_manager.dart';
 import '../services/safeguard_service.dart';
+import '../services/vault_type_store.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
 
@@ -91,6 +92,20 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   String _sortOrder = 'asc'; // Sort order for account list ('asc' or 'desc')
   final List<Map<String, dynamic>> _flatAccountList = []; // Cached flat account list
 
+  // Vault type seen the last time the vault was loaded online, kept across
+  // app restarts so the offline vault knows it too.
+  final VaultTypeStore _vaultTypeStore = VaultTypeStore();
+  VaultType? _storedVaultType;
+
+  /// The appliance's vault type: from the online data, or else the one
+  /// remembered from the last online load. Null if never loaded online.
+  VaultType? get _vaultType => _accountsData?.vaultType ?? _storedVaultType;
+
+  /// A Personal vault has no folders, so it is shown as a list only and
+  /// the Tree View switch is hidden.
+  bool get _isPersonalVault => _vaultType == VaultType.personal;
+  bool get _showListView => _isListViewMode || _isPersonalVault;
+
   /// [setState] for the part files (account_passwords/), whose extension
   /// methods may not call the protected [setState] directly.
   void _setState(VoidCallback fn) => setState(fn);
@@ -103,7 +118,26 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     _certificateService = CertificateService();
     _searchController = TextEditingController();
     _searchController.addListener(_onSearchChanged);
+    _loadStoredVaultType();
     _initializeOfflineMode();
+  }
+
+  /// Read the vault type remembered for the current user.
+  Future<void> _loadStoredVaultType() async {
+    final username = widget.currentUsername;
+    if (username == null) return;
+    final vaultType = await _vaultTypeStore.load(username);
+    if (!mounted || username != widget.currentUsername) return;
+    setState(() => _storedVaultType = vaultType);
+  }
+
+  /// Remember the vault type from freshly loaded online data.
+  void _rememberVaultType(AccountsDataResponse? data) {
+    final vaultType = data?.vaultType;
+    final username = widget.currentUsername;
+    if (vaultType == null || username == null || vaultType == _storedVaultType) return;
+    _storedVaultType = vaultType;
+    _vaultTypeStore.save(username, vaultType);
   }
 
   @override
@@ -135,8 +169,10 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
       _errorMessage = null;
       _isOfflineMode = true;
       _isListViewMode = false;
-      
+      _storedVaultType = null;
+
       // Reload for new user
+      _loadStoredVaultType();
       _initializeOfflineMode();
     }
   }
@@ -604,7 +640,8 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
               ),
             ),
           ),
-          // View Mode toggle
+          // View Mode toggle; a Personal vault has no folders, so no toggle.
+          if (!_isPersonalVault)
           Container(
             padding: const EdgeInsets.all(12),
             color: Colors.grey[100],
@@ -639,7 +676,7 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
           ),
           // Content - show list or tree based on mode
           Expanded(
-            child: _isListViewMode
+            child: _showListView
                 ? SingleChildScrollView(padding: _listBottomPadding, child: _buildAccountListSection())
                 : SingleChildScrollView(padding: _listBottomPadding, child: _buildTreeViewSection()),
           ),

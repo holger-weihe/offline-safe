@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sgpwmobile/models/api_request.dart';
 import 'package:sgpwmobile/services/safeguard_service.dart';
+import 'package:sgpwmobile/services/vault_type_store.dart';
 
 ApiResponse _failure(int status, String body) => ApiResponse(
       statusCode: status,
@@ -219,6 +220,20 @@ void main() {
         'PrincipalKind': 'User',
         'ShareExpirationDate': '2027-01-15T17:30:00.000Z',
       });
+    });
+  });
+
+  group('stored vault type', () {
+    test('reads back both vault types', () {
+      for (final type in VaultType.values) {
+        expect(parseVaultType(type.name), type);
+      }
+    });
+
+    test('ignores a missing or unknown value', () {
+      expect(parseVaultType(null), isNull);
+      expect(parseVaultType(''), isNull);
+      expect(parseVaultType('Personal Vault'), isNull);
     });
   });
 }
