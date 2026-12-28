@@ -30,11 +30,16 @@ class EditAccountScreen extends StatefulWidget {
   /// section starts open.
   final bool isNew;
 
+  /// True when Safeguard refuses to save the entry without an Account Name
+  /// (new Personal Vault entries).
+  final bool accountNameRequired;
+
   const EditAccountScreen({
     super.key,
     required this.account,
     required this.onSave,
     this.isNew = false,
+    this.accountNameRequired = false,
   });
 
   @override
@@ -210,8 +215,13 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
               const SizedBox(height: 12),
               TextFormField(
                 controller: _accountName,
-                decoration: const InputDecoration(labelText: 'Account Name', border: OutlineInputBorder()),
-                validator: (v) => _maxLength(v, 255),
+                decoration: InputDecoration(
+                  labelText: widget.accountNameRequired ? 'Account Name *' : 'Account Name',
+                  border: const OutlineInputBorder(),
+                ),
+                validator: (v) => widget.accountNameRequired && (v == null || v.trim().isEmpty)
+                    ? 'Enter an account name'
+                    : _maxLength(v, 255),
               ),
               const SizedBox(height: 12),
               TextFormField(

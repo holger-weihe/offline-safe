@@ -897,6 +897,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
         builder: (_) => EditAccountScreen(
           account: const {},
           isNew: true,
+          accountNameRequired: VaultType.fromEndpoint(endpoint) == VaultType.personal,
           onSave: (edit) => _saveNewAccount(endpoint, edit, (w) => warning = w),
         ),
       ),
