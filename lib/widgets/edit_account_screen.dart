@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../utils/password_generator.dart';
 import 'password_display.dart';
@@ -17,6 +18,15 @@ class AccountEdit {
   bool get isEmpty => changes.isEmpty && newPassword == null;
 }
 
+/// The most characters Safeguard stores in an entry's notes.
+const int notesMaxLength = 2000;
+
+/// The counter shown under the Notes field.
+String notesRemainingText(int length) {
+  final left = notesMaxLength - length;
+  return left == 1 ? '1 character left' : '$left characters left';
+}
+
 /// Edits one vault entry: its fields and, optionally, its password.
 ///
 /// [onSave] writes the edit to Safeguard and returns null on success or an
@@ -30,16 +40,11 @@ class EditAccountScreen extends StatefulWidget {
   /// section starts open.
   final bool isNew;
 
-  /// True when Safeguard refuses to save the entry without an Account Name
-  /// (new Personal Vault entries).
-  final bool accountNameRequired;
-
   const EditAccountScreen({
     super.key,
     required this.account,
     required this.onSave,
     this.isNew = false,
-    this.accountNameRequired = false,
   });
 
   @override
@@ -216,10 +221,12 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
               TextFormField(
                 controller: _accountName,
                 decoration: InputDecoration(
-                  labelText: widget.accountNameRequired ? 'Account Name *' : 'Account Name',
+                  // Safeguard refuses an entry without an Account Name, in both vaults,
+                  // when creating it and when clearing it later.
+                  labelText: 'Account Name *',
                   border: const OutlineInputBorder(),
                 ),
-                validator: (v) => widget.accountNameRequired && (v == null || v.trim().isEmpty)
+                validator: (v) => (v == null || v.trim().isEmpty)
                     ? 'Enter an account name'
                     : _maxLength(v, 255),
               ),
@@ -234,6 +241,12 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
                 controller: _notes,
                 minLines: 2,
                 maxLines: 6,
+                // Safeguard stores at most this many characters of notes.
+                // Typing stops there, and pasted text is cut off at the limit.
+                maxLength: notesMaxLength,
+                maxLengthEnforcement: MaxLengthEnforcement.enforced,
+                buildCounter: (context, {required currentLength, required isFocused, maxLength}) =>
+                    Text(notesRemainingText(currentLength)),
                 decoration: const InputDecoration(labelText: 'Notes', border: OutlineInputBorder()),
               ),
               const SizedBox(height: 12),
