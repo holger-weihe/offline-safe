@@ -165,45 +165,63 @@ void main() {
   });
 
   group('removeEmptyFolder', () {
-    // Shape of the folder layout stored on the test appliance.
+    // Shape of the folder layout stored on the test appliance, plus a
+    // subfolder f3 holding entry 7 and a subfolder f4 holding folder f5.
     List<dynamic> layout() => [
           {
             'folderId': 'f1',
             'folderName': 'Unternehmens-Vault',
             'children': [
               {'parentId': 'f1', 'enterpriseAccountId': 5},
-              {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Ein Ordner', 'children': []},
+              {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Ein Ordner'},
+              {
+                'parentId': 'f1',
+                'folderId': 'f3',
+                'folderName': 'With entry',
+                'children': [
+                  {'parentId': 'f3', 'enterpriseAccountId': 7},
+                ],
+              },
+              {
+                'parentId': 'f1',
+                'folderId': 'f4',
+                'folderName': 'With folder',
+                'children': [
+                  {'parentId': 'f4', 'folderId': 'f5', 'folderName': 'Inner'},
+                ],
+              },
             ],
           },
         ];
 
     test('removes an empty subfolder and keeps the rest', () {
-      final result = removeEmptyFolder(layout(), 'f2', {'5'});
-      final top = result.single as Map<String, dynamic>;
-      expect(top['children'], [
-        {'parentId': 'f1', 'enterpriseAccountId': 5},
-      ]);
+      final result = removeEmptyFolder(layout(), 'f2', {'5', '7'});
+      final children = (result.single as Map<String, dynamic>)['children'] as List;
+      expect(children.map((c) => c['folderId'] ?? c['enterpriseAccountId']), [5, 'f3', 'f4']);
     });
 
     test('refuses a folder that holds an entry', () {
-      expect(() => removeEmptyFolder(layout(), 'f1', {'5'}), throwsStateError);
+      expect(() => removeEmptyFolder(layout(), 'f3', {'5', '7'}), throwsStateError);
     });
 
     test('refuses a folder that holds a folder', () {
-      expect(() => removeEmptyFolder(layout(), 'f1', {}), throwsStateError);
+      expect(() => removeEmptyFolder(layout(), 'f4', {}), throwsStateError);
     });
 
     test('removes a folder holding only deleted entries', () {
+      final result = removeEmptyFolder(layout(), 'f3', {'5'});
+      final children = (result.single as Map<String, dynamic>)['children'] as List;
+      expect(children.map((c) => c['folderId'] ?? c['enterpriseAccountId']), [5, 'f2', 'f4']);
+    });
+
+    test('never removes a top folder, even an empty one', () {
       final tree = [
-        {
-          'folderId': 'f3',
-          'folderName': 'Old',
-          'children': [
-            {'parentId': 'f3', 'enterpriseAccountId': 5},
-          ],
-        },
+        {'folderId': 'top', 'folderName': 'Empty top', 'children': []},
       ];
-      expect(removeEmptyFolder(tree, 'f3', {}), isEmpty);
+      expect(
+        () => removeEmptyFolder(tree, 'top', {}),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', 'The top folder cannot be deleted.')),
+      );
     });
 
     test('refuses a folder that does not exist', () {
@@ -214,6 +232,52 @@ void main() {
       final input = layout();
       removeEmptyFolder(input, 'f2', {'5'});
       expect(input, layout());
+    });
+  });
+
+  group('addFolder', () {
+    List<dynamic> layout() => [
+          {
+            'folderId': 'f1',
+            'folderName': 'Unternehmens-Vault',
+            'children': [
+              {'parentId': 'f1', 'enterpriseAccountId': 5},
+              {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Ein Ordner'},
+            ],
+          },
+        ];
+
+    test('adds a folder to a top folder, stored like Safeguard stores it', () {
+      final result = addFolder(layout(), 'f1', '  New one ', 'n1');
+      final children = (result.single as Map<String, dynamic>)['children'] as List;
+      expect(children.last, {'parentId': 'f1', 'folderId': 'n1', 'folderName': 'New one'});
+      expect(children, hasLength(3));
+    });
+
+    test('adds a folder to a subfolder without a children list', () {
+      final result = addFolder(layout(), 'f2', 'Inner', 'n2');
+      final sub = ((result.single as Map<String, dynamic>)['children'] as List)[1] as Map<String, dynamic>;
+      expect(sub['children'], [
+        {'parentId': 'f2', 'folderId': 'n2', 'folderName': 'Inner'},
+      ]);
+    });
+
+    test('refuses an empty name, a taken name and a missing parent', () {
+      expect(() => addFolder(layout(), 'f1', '   ', 'n'), throwsStateError);
+      expect(() => addFolder(layout(), 'f1', 'ein ordner', 'n'), throwsStateError);
+      expect(() => addFolder(layout(), 'gone', 'X', 'n'), throwsStateError);
+    });
+
+    test('does not change the layout it was given', () {
+      final input = layout();
+      addFolder(input, 'f2', 'Inner', 'n2');
+      expect(input, layout());
+    });
+
+    test('new folder Ids are version 4 UUIDs', () {
+      final id = newFolderId();
+      expect(id, matches(RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')));
+      expect(newFolderId(), isNot(id));
     });
   });
 

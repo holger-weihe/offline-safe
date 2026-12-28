@@ -811,7 +811,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                     style: TextStyle(fontSize: 11, color: Colors.grey),
                   ),
                   // An empty folder has nothing to expand; offer to delete it.
-                  trailing: _canDeleteFolder(folderId.toString())
+                  trailing: _canDeleteFolder(folderId.toString(), depth: depth)
                       ? IconButton(
                           icon: const Icon(Icons.delete_outline, color: Colors.red),
                           tooltip: 'Delete folder',
@@ -908,8 +908,37 @@ extension _VaultCards on _AccountPasswordsScreenState {
     onEdited?.call();
   }
 
-  /// Opens an empty edit screen and creates the entry in Safeguard.
+  /// The "Add entry" button. An Enterprise vault with folders can get a new
+  /// entry or a new folder, so it asks which; otherwise it adds an entry.
   Future<void> _addAccount() async {
+    if (!_canChangeFolders || _folderChoices().isEmpty) return _addEntry();
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.key),
+              title: const Text('New entry'),
+              onTap: () => Navigator.of(sheetContext).pop('entry'),
+            ),
+            ListTile(
+              leading: Icon(Icons.create_new_folder, color: Colors.orange.shade600),
+              title: const Text('New folder'),
+              onTap: () => Navigator.of(sheetContext).pop('folder'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'entry') await _addEntry();
+    if (choice == 'folder') await _addFolder();
+  }
+
+  /// Opens an empty edit screen and creates the entry in Safeguard.
+  Future<void> _addEntry() async {
     final endpoint = _accountsData?.endpoint;
     if (endpoint == null || _isOfflineMode) return;
 
@@ -1055,20 +1084,72 @@ extension _VaultCards on _AccountPasswordsScreenState {
     await _loadAccountData();
   }
 
-  /// Whether the empty folder [folderId] can be deleted: only online, only
-  /// from an Enterprise vault's own folders (not the single folder shown for
-  /// a vault without folders), and not while a search may be hiding entries.
-  bool _canDeleteFolder(String folderId) =>
-      !_isOfflineMode &&
-      _vaultType == VaultType.enterprise &&
-      folderId != 'root' &&
-      folderId != 'unknown' &&
-      _searchQuery.isEmpty;
+  /// Whether folders can be created or deleted: only online, only in an
+  /// Enterprise vault, and not while a search may be hiding entries.
+  bool get _canChangeFolders =>
+      !_isOfflineMode && _vaultType == VaultType.enterprise && _searchQuery.isEmpty;
+
+  /// Whether the empty folder [folderId] at [depth] in the tree can be
+  /// deleted: one of the Enterprise vault's own folders (not the single
+  /// folder shown for a vault without folders), and never a top folder,
+  /// which Safeguard needs.
+  bool _canDeleteFolder(String folderId, {required int depth}) =>
+      _canChangeFolders && depth > 0 && folderId != 'root' && folderId != 'unknown';
+
+  /// The Enterprise vault's own folders as (Id, path) pairs, top folders
+  /// first, for choosing where a new folder goes. Empty when the vault has
+  /// no stored folder layout.
+  List<(String, String)> _folderChoices() {
+    final choices = <(String, String)>[];
+    void walk(List<dynamic> nodes, String prefix) {
+      for (final node in nodes.whereType<Map<String, dynamic>>()) {
+        final id = node['folderId']?.toString();
+        if (id == null || id == 'root' || id == 'unknown') continue;
+        final path = '$prefix${node['folderName'] ?? 'Folder'}';
+        choices.add((id, path));
+        if (node['children'] is List) walk(node['children'] as List, '$path / ');
+      }
+    }
+
+    final tree = _accountsData?.treeData?['tree'];
+    if (tree is List) walk(tree, '');
+    return choices;
+  }
+
+  /// Asks for a name and a parent folder, then creates the folder in the
+  /// Enterprise vault's folder layout on Safeguard and reloads the vault.
+  Future<void> _addFolder() async {
+    final choices = _folderChoices();
+    if (!_canChangeFolders || choices.isEmpty) return;
+    final result = await showDialog<(String, String)>(
+      context: context,
+      builder: (_) => _NewFolderDialog(choices: choices),
+    );
+    if (result == null || !mounted) return;
+
+    final (name, parent) = result;
+    try {
+      await _safeguardService.createEnterpriseFolder(name, parent);
+    } catch (e) {
+      if (!mounted) return;
+      final reason = e is StateError ? e.message : loginErrorMessage(e);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not create the folder "$name": $reason')),
+      );
+      await _loadAccountData();
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Created the folder "$name".')),
+    );
+    await _loadAccountData();
+  }
 
   /// Asks, then deletes the empty folder [folderId] from the Enterprise
   /// vault's folder layout on Safeguard and reloads the vault.
   Future<void> _deleteFolder(String folderId, String name) async {
-    if (!_canDeleteFolder(folderId)) return;
+    if (!_canChangeFolders) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -1207,4 +1288,73 @@ extension _VaultCards on _AccountPasswordsScreenState {
     );
   }
 
+}
+
+/// Asks for a new folder's name and the folder to put it in. Returns
+/// (name, parent folder Id), or null when cancelled. [choices] are
+/// (Id, path) pairs; the first is preselected.
+///
+/// A widget of its own so the name field's controller is disposed only
+/// after the dialog has finished closing.
+class _NewFolderDialog extends StatefulWidget {
+  const _NewFolderDialog({required this.choices});
+
+  final List<(String, String)> choices;
+
+  @override
+  State<_NewFolderDialog> createState() => _NewFolderDialogState();
+}
+
+class _NewFolderDialogState extends State<_NewFolderDialog> {
+  final _nameController = TextEditingController();
+  late String _parentId = widget.choices.first.$1;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final name = _nameController.text.trim();
+    return AlertDialog(
+      title: const Text('New folder'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _nameController,
+            autofocus: true,
+            decoration: const InputDecoration(labelText: 'Folder name *'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 16),
+          DropdownButtonFormField<String>(
+            initialValue: _parentId,
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Inside'),
+            items: [
+              for (final (id, path) in widget.choices)
+                DropdownMenuItem(
+                  value: id,
+                  child: Text(path, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+            onChanged: (value) => setState(() => _parentId = value ?? _parentId),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        ElevatedButton(
+          onPressed: name.isEmpty ? null : () => Navigator.of(context).pop((name, _parentId)),
+          child: const Text('Create'),
+        ),
+      ],
+    );
+  }
 }

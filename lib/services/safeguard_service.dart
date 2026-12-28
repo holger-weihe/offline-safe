@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
@@ -967,24 +968,46 @@ class SafeguardService {
     }
   }
 
+  /// Reads the Enterprise vault's folder layout, the user preference
+  /// `enterpriseVault.tree`, as Safeguard stores it now.
+  Future<List<dynamic>> _readEnterpriseFolders() async {
+    final preference = VaultType.enterprise.treePreference!;
+    final response = await executeApiRequest(ApiRequest(
+      method: HttpMethod.get,
+      endpoint: '/service/core/v4/Me/Preferences/$preference',
+    ));
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not read the folders (HTTP ${response.statusCode})');
+    }
+    final value = (jsonDecode(response.body) as Map<String, dynamic>)['Value'];
+    final tree = value is String ? jsonDecode(value) : null;
+    if (tree is! List) throw Exception('The vault has no folders.');
+    return tree;
+  }
+
+  /// Writes [tree] back as the Enterprise vault's folder layout.
+  Future<void> _writeEnterpriseFolders(List<dynamic> tree) async {
+    final preference = VaultType.enterprise.treePreference!;
+    final response = await executeApiRequest(ApiRequest(
+      method: HttpMethod.put,
+      endpoint: '/service/core/v4/Me/Preferences/$preference',
+      body: jsonEncode({'Name': preference, 'Value': jsonEncode(tree)}),
+    ));
+    if (!response.isSuccess) {
+      throw Exception(response.errorMessage ?? 'Could not save the folders (HTTP ${response.statusCode})');
+    }
+  }
+
   /// Deletes an empty folder from the Enterprise vault's folder layout.
   ///
   /// Folders exist only in the user preference `enterpriseVault.tree`, so
   /// this reads the current layout and the current entries from Safeguard,
-  /// removes the folder with [removeEmptyFolder] (which refuses a folder
-  /// that still holds subfolders or entries), and writes the layout back.
+  /// removes the folder with [removeEmptyFolder] (which refuses the top
+  /// folder and a folder that still holds subfolders or entries), and writes
+  /// the layout back.
   Future<void> deleteEnterpriseFolder(String folderId) async {
-    final preference = VaultType.enterprise.treePreference!;
-    final path = '/service/core/v4/Me/Preferences/$preference';
     appLog('[FOLDER] Deleting Enterprise folder $folderId');
-
-    final treeResponse = await executeApiRequest(ApiRequest(method: HttpMethod.get, endpoint: path));
-    if (!treeResponse.isSuccess) {
-      throw Exception(treeResponse.errorMessage ?? 'Could not read the folders (HTTP ${treeResponse.statusCode})');
-    }
-    final value = (jsonDecode(treeResponse.body) as Map<String, dynamic>)['Value'];
-    final tree = value is String ? jsonDecode(value) : null;
-    if (tree is! List) throw Exception('The vault has no folders.');
+    final tree = await _readEnterpriseFolders();
 
     final accountsResponse = await executeApiRequest(ApiRequest(
       method: HttpMethod.get,
@@ -999,15 +1022,20 @@ class SafeguardService {
         .whereType<String>()
         .toSet();
 
-    final updated = removeEmptyFolder(tree, folderId, existing);
-    final writeResponse = await executeApiRequest(ApiRequest(
-      method: HttpMethod.put,
-      endpoint: path,
-      body: jsonEncode({'Name': preference, 'Value': jsonEncode(updated)}),
-    ));
-    if (!writeResponse.isSuccess) {
-      throw Exception(writeResponse.errorMessage ?? 'Could not save the folders (HTTP ${writeResponse.statusCode})');
-    }
+    await _writeEnterpriseFolders(removeEmptyFolder(tree, folderId, existing));
+  }
+
+  /// Creates a folder named [name] inside [parentFolderId] in the Enterprise
+  /// vault's folder layout, and returns the new folder's Id.
+  ///
+  /// Reads the current layout from Safeguard, adds the folder with
+  /// [addFolder] and writes the layout back.
+  Future<String> createEnterpriseFolder(String name, String parentFolderId) async {
+    appLog('[FOLDER] Creating Enterprise folder in $parentFolderId');
+    final tree = await _readEnterpriseFolders();
+    final folderId = newFolderId();
+    await _writeEnterpriseFolders(addFolder(tree, parentFolderId, name, folderId));
+    return folderId;
   }
 
   /// The users and groups a vault entry is shared with.
@@ -1771,16 +1799,18 @@ Map<String, dynamic>? completeVaultTree(
 
 /// [tree] (the stored Enterprise folder layout) without the folder
 /// [folderId]. Throws a [StateError] with a message for the user if there
-/// is no such folder, or if it still holds a subfolder or an entry that is
-/// in [existingAccountIds]. References to entries no longer in the vault
+/// is no such folder, if it is a top folder (Safeguard needs it and reports
+/// an error before rebuilding it), or if it still holds a subfolder or an
+/// entry that is in [existingAccountIds]. References to entries no longer in the vault
 /// (see [completeVaultTree]) do not count and are removed with the folder.
 /// [tree] itself is not changed.
 List<dynamic> removeEmptyFolder(List<dynamic> tree, String folderId, Set<String> existingAccountIds) {
   var found = false;
-  List<dynamic> without(List<dynamic> nodes) {
+  List<dynamic> without(List<dynamic> nodes, {required bool top}) {
     final kept = <dynamic>[];
     for (final node in nodes) {
       if (node is Map<String, dynamic> && node['folderId']?.toString() == folderId) {
+        if (top) throw StateError('The top folder cannot be deleted.');
         found = true;
         final children = node['children'] is List ? node['children'] as List : const [];
         for (final child in children.whereType<Map<String, dynamic>>()) {
@@ -1795,7 +1825,7 @@ List<dynamic> removeEmptyFolder(List<dynamic> tree, String folderId, Set<String>
         continue;
       }
       if (node is Map<String, dynamic> && node['children'] is List) {
-        kept.add({...node, 'children': without(node['children'] as List)});
+        kept.add({...node, 'children': without(node['children'] as List, top: false)});
       } else {
         kept.add(node);
       }
@@ -1803,9 +1833,65 @@ List<dynamic> removeEmptyFolder(List<dynamic> tree, String folderId, Set<String>
     return kept;
   }
 
-  final result = without(tree);
+  final result = without(tree, top: true);
   if (!found) throw StateError('The folder no longer exists.');
   return result;
+}
+
+/// [tree] (the stored Enterprise folder layout) with a new folder [name]
+/// (trimmed), Id [folderId], inside the folder [parentFolderId]. The new
+/// folder is stored the way Safeguard stores an empty folder, without a
+/// `children` list. Throws a [StateError] with a message for the user if the
+/// name is empty, the parent folder no longer exists, or it already holds a
+/// folder with that name. [tree] itself is not changed.
+List<dynamic> addFolder(List<dynamic> tree, String parentFolderId, String name, String folderId) {
+  final folderName = name.trim();
+  if (folderName.isEmpty) throw StateError('Enter a folder name.');
+  var found = false;
+  List<dynamic> withFolder(List<dynamic> nodes) {
+    final result = <dynamic>[];
+    for (final node in nodes) {
+      if (node is! Map<String, dynamic>) {
+        result.add(node);
+        continue;
+      }
+      final children = node['children'] is List ? node['children'] as List : const [];
+      if (node['folderId']?.toString() == parentFolderId) {
+        found = true;
+        final taken = children.whereType<Map<String, dynamic>>().any((c) =>
+            c.containsKey('folderId') &&
+            c['folderName']?.toString().toLowerCase() == folderName.toLowerCase());
+        if (taken) throw StateError('A folder named "$folderName" already exists there.');
+        result.add({
+          ...node,
+          'children': [
+            ...children,
+            {'parentId': node['folderId'], 'folderId': folderId, 'folderName': folderName},
+          ],
+        });
+      } else if (node['children'] is List) {
+        result.add({...node, 'children': withFolder(children)});
+      } else {
+        result.add(node);
+      }
+    }
+    return result;
+  }
+
+  final result = withFolder(tree);
+  if (!found) throw StateError('The folder no longer exists.');
+  return result;
+}
+
+/// A random version 4 UUID, the form Safeguard uses for folder Ids.
+String newFolderId([Random? random]) {
+  final r = random ?? Random.secure();
+  final bytes = List<int>.generate(16, (_) => r.nextInt(256));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-'
+      '${hex.substring(16, 20)}-${hex.substring(20)}';
 }
 
 /// Error message when neither vault type could be read.
