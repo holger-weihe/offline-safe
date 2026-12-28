@@ -3,6 +3,8 @@ part of '../account_passwords_screen.dart';
 /// Account cards, the account list, the tree view and the account details dialog.
 extension _VaultCards on _AccountPasswordsScreenState {
   void _showAccountDetailsDialog(Map<String, dynamic> account) {
+    // The entry shown; replaced with the reloaded entry after an edit.
+    var shown = account;
     bool localShowPassword = false;
     String? copiedNotification; // Track copy notification
     
@@ -32,7 +34,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                         children: [
                           Expanded(
                             child: Text(
-                              account['Name'] ?? account['AccountName'] ?? 'Account Details',
+                              shown['Name'] ?? shown['AccountName'] ?? 'Account Details',
                               style: const TextStyle(
                                 fontSize: 18,
                                 fontWeight: FontWeight.bold,
@@ -54,11 +56,16 @@ extension _VaultCards on _AccountPasswordsScreenState {
                           SingleChildScrollView(
                             padding: const EdgeInsets.all(16),
                             child: _buildAccountCard(
-                              account,
-                              'dialog_account_${account['Id']}',
+                              shown,
+                              'dialog_account_${shown['Id']}',
                               initiallyExpanded: true,
                               passwordVisible: localShowPassword,
                               onDeleted: () => Navigator.pop(context),
+                              onEdited: () {
+                                if (!context.mounted) return;
+                                final id = shown['Id']?.toString();
+                                setDialogState(() => shown = _accountsById[id] ?? shown);
+                              },
                               onPasswordVisibleChanged: (show) {
                                 setDialogState(() {
                                   localShowPassword = show;
@@ -221,7 +228,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
   /// visibility is kept per account for the whole screen. The details dialog
   /// passes [initiallyExpanded], its own [passwordVisible] state with
   /// [onPasswordVisibleChanged], [onCopied] to show its copy notice, and
-  /// [onDeleted] to react once the entry was deleted.
+  /// [onDeleted] and [onEdited] to react once the entry was deleted or saved.
   Widget _buildAccountCard(
     Map<String, dynamic> account,
     String accountKey, {
@@ -230,6 +237,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
     ValueChanged<bool>? onPasswordVisibleChanged,
     ValueChanged<String>? onCopied,
     VoidCallback? onDeleted,
+    VoidCallback? onEdited,
   }) {
     appLog('[ACCOUNT_CARD] Rendering account card with data: ${account.keys.toList()}');
     appLog('[ACCOUNT_CARD] Full account object: $account');
@@ -409,7 +417,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                     // Edits go straight to Safeguard, so only online.
                     if (!_isOfflineMode && _canEditAccount(account)) ...[
                       TextButton.icon(
-                        onPressed: () => _editAccount(account),
+                        onPressed: () => _editAccount(account, onEdited: onEdited),
                         icon: const Icon(Icons.edit, size: 18),
                         label: const Text('Edit'),
                       ),
@@ -865,7 +873,9 @@ extension _VaultCards on _AccountPasswordsScreenState {
 
   /// Opens the edit screen and writes the changes to Safeguard. Afterwards
   /// the vault is reloaded so the offline cache matches Safeguard again.
-  Future<void> _editAccount(Map<String, dynamic> account) async {
+  /// [onEdited] runs after that reload; the details dialog uses it to show
+  /// the saved values.
+  Future<void> _editAccount(Map<String, dynamic> account, {VoidCallback? onEdited}) async {
     final id = account['Id']?.toString() ?? '';
     final endpoint = _accountsData?.endpoint;
     if (id.isEmpty || endpoint == null || _isOfflineMode) return;
@@ -886,6 +896,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
       const SnackBar(content: Text('Entry saved to Safeguard.')),
     );
     await _loadAccountData();
+    onEdited?.call();
   }
 
   /// Opens an empty edit screen and creates the entry in Safeguard.
