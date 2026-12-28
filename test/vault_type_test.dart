@@ -173,6 +173,26 @@ void main() {
       expect(shares.single.label, 'sglocaladmin');
     });
 
+    test('parses groups to share with as Safeguard returns them', () {
+      // Reply of Me/Certificates/ShareWithUserGroups on the test appliance.
+      final groups = parseShareCandidates([
+        {
+          'Id': 11,
+          'Name': 'sharegroup',
+          'Description': null,
+          'DirectoryProperties': {'DirectoryId': null},
+        },
+      ], kind: 'Group');
+      expect(groups.single.id, 11);
+      expect(groups.single.isGroup, isTrue);
+      expect(groups.single.label, 'sharegroup');
+      final users = parseShareCandidates([
+        {'Id': 7, 'Name': 'testme', 'DisplayName': 'Test Me'},
+      ], kind: 'User');
+      expect(users.single.isGroup, isFalse);
+      expect(users.single.label, 'Test Me (testme)');
+    });
+
     test('an unshared Personal entry has no shares', () {
       expect(parsePersonalShares({'Id': 4, 'SharedWithId': null}), isEmpty);
       expect(parseEnterpriseShares('not a list'), isEmpty);

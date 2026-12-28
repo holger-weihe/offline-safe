@@ -964,8 +964,8 @@ extension _VaultCards on _AccountPasswordsScreenState {
         builder: (_) => ShareAccountScreen(
           accountName: name,
           loadShares: () => _safeguardService.getAccountShares(endpoint, id),
-          loadCandidates: _safeguardService.getShareCandidates,
-          onAdd: (user) => _safeguardService.addAccountShare(endpoint, id, user.id),
+          loadCandidates: () => _safeguardService.getShareCandidates(endpoint),
+          onAdd: (target) => _safeguardService.addAccountShare(endpoint, id, target),
           onRemove: (share) => _safeguardService.removeAccountShare(endpoint, id, share),
         ),
       ),

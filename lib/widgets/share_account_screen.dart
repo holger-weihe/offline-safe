@@ -19,7 +19,7 @@ class ShareAccountScreen extends StatefulWidget {
   final String accountName;
   final Future<List<VaultShare>> Function() loadShares;
   final Future<List<VaultShare>> Function() loadCandidates;
-  final Future<void> Function(VaultShare user) onAdd;
+  final Future<void> Function(VaultShare target) onAdd;
   final Future<void> Function(VaultShare share) onRemove;
 
   @override
@@ -62,10 +62,14 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
     }
   }
 
-  /// Users that can be added: offered by Safeguard and not yet shared with.
+  /// Users and groups that can be added: offered by Safeguard and not yet
+  /// shared with. A user and a group can have the same ID, so the kind counts.
   List<VaultShare> get _available {
-    final sharedUsers = {for (final s in _shares) if (!s.isGroup) s.id};
-    return [for (final c in _candidates) if (!sharedUsers.contains(c.id)) c];
+    final shared = {for (final s in _shares) '${s.kind}:${s.id}'};
+    return [
+      for (final c in _candidates)
+        if (!shared.contains('${c.kind}:${c.id}')) c,
+    ];
   }
 
   Future<void> _run(Future<void> Function() action, String done) async {
@@ -123,9 +127,11 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
               onPressed: () => Navigator.of(dialogContext).pop(candidate),
               child: Row(
                 children: [
-                  const Icon(Icons.person_outline),
+                  Icon(candidate.isGroup ? Icons.group_outlined : Icons.person_outline),
                   const SizedBox(width: 12),
-                  Expanded(child: Text(candidate.label)),
+                  Expanded(
+                    child: Text(candidate.isGroup ? '${candidate.label} (group)' : candidate.label),
+                  ),
                 ],
               ),
             ),
@@ -219,8 +225,8 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
             padding: const EdgeInsets.all(16),
             child: Text(
               _candidates.isEmpty
-                  ? 'Safeguard offers no users to share with.'
-                  : 'Shared with every user Safeguard offers.',
+                  ? 'Safeguard offers no one to share with.'
+                  : 'Shared with everyone Safeguard offers.',
               style: TextStyle(color: Colors.grey.shade600),
             ),
           ),

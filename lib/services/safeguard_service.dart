@@ -983,9 +983,15 @@ class SafeguardService {
         : parsePersonalShares(data);
   }
 
-  /// The users an entry can be shared with, as Safeguard offers them to the
-  /// current user. The same list serves both vault types.
-  Future<List<VaultShare>> getShareCandidates() async {
+  /// The users, and for Enterprise entries also the user groups, an entry
+  /// can be shared with, as Safeguard offers them to the current user.
+  ///
+  /// Users come from `Me/PersonalAccounts/ShareWithUsers`, which serves both
+  /// vault types. Normal users may not read `UserGroups`; the only group
+  /// list open to them is `Me/Certificates/ShareWithUserGroups`. If that
+  /// list cannot be read, only users are offered.
+  Future<List<VaultShare>> getShareCandidates(String endpoint) async {
+    final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
     final response = await executeApiRequest(ApiRequest(
       method: HttpMethod.get,
       endpoint: '${VaultType.personal.accountsEndpoint}/ShareWithUsers',
@@ -993,35 +999,42 @@ class SafeguardService {
     if (!response.isSuccess) {
       throw Exception(response.errorMessage ?? 'Could not read the users (HTTP ${response.statusCode})');
     }
-    final data = jsonDecode(response.body);
-    if (data is! List) return const [];
-    return [
-      for (final user in data)
-        if (user is Map<String, dynamic> && user['Id'] is int)
-          VaultShare(
-            id: user['Id'] as int,
-            name: (user['Name'] ?? '').toString(),
-            displayName: (user['DisplayName'] ?? user['Name'] ?? '').toString(),
-          ),
-    ];
+    final candidates = parseShareCandidates(jsonDecode(response.body), kind: 'User');
+
+    // Only the Enterprise vault can be shared with groups.
+    if (vaultType == VaultType.enterprise) {
+      final groups = await executeApiRequest(ApiRequest(
+        method: HttpMethod.get,
+        endpoint: '/service/core/v4/Me/Certificates/ShareWithUserGroups',
+      ));
+      if (groups.isSuccess) {
+        candidates.addAll(parseShareCandidates(jsonDecode(groups.body), kind: 'Group'));
+      } else {
+        appLog('[SHARE] Groups to share with not readable (HTTP ${groups.statusCode}); offering users only');
+      }
+    }
+    return candidates;
   }
 
-  /// Shares a vault entry with the user [userId].
-  Future<void> addAccountShare(String endpoint, String accountId, int userId) async {
+  /// Shares a vault entry with [target], a user or (Enterprise only) a group.
+  Future<void> addAccountShare(String endpoint, String accountId, VaultShare target) async {
     final vaultType = VaultType.fromEndpoint(endpoint) ?? _lastVaultType ?? VaultType.enterprise;
-    appLog('[SHARE] Sharing ${vaultType.displayName} account $accountId with user $userId');
+    if (target.isGroup && vaultType != VaultType.enterprise) {
+      throw Exception('Personal Vault entries can only be shared with users.');
+    }
+    appLog('[SHARE] Sharing ${vaultType.displayName} account $accountId with ${target.kind} ${target.id}');
     final request = vaultType == VaultType.enterprise
         ? ApiRequest(
             method: HttpMethod.post,
             endpoint: '${vaultType.accountsEndpoint}/$accountId/Shares/Add',
             body: jsonEncode([
-              {'Id': userId, 'PrincipalKind': 'User'}
+              {'Id': target.id, 'PrincipalKind': target.kind}
             ]),
           )
         : ApiRequest(
             method: HttpMethod.post,
             endpoint: '${vaultType.accountsEndpoint}/$accountId/Share',
-            body: jsonEncode({'SharedWithId': userId}),
+            body: jsonEncode({'SharedWithId': target.id}),
           );
     final response = await executeApiRequest(request);
     if (!response.isSuccess) {
@@ -1522,6 +1535,22 @@ class VaultShare {
   /// "Display Name (name)", or just one of them when they are the same.
   String get label =>
       displayName.isEmpty || displayName == name ? name : '$displayName ($name)';
+}
+
+/// Users from `Me/PersonalAccounts/ShareWithUsers` (kind `User`) or groups
+/// from `Me/Certificates/ShareWithUserGroups` (kind `Group`).
+List<VaultShare> parseShareCandidates(dynamic data, {required String kind}) {
+  if (data is! List) return <VaultShare>[];
+  return [
+    for (final item in data)
+      if (item is Map<String, dynamic> && item['Id'] is int)
+        VaultShare(
+          id: item['Id'] as int,
+          name: (item['Name'] ?? '').toString(),
+          displayName: (item['DisplayName'] ?? item['Name'] ?? '').toString(),
+          kind: kind,
+        ),
+  ];
 }
 
 /// Shares from `Me/EnterpriseAccounts/{id}/Shares`.
