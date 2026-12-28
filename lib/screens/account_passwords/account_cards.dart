@@ -58,6 +58,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                               'dialog_account_${account['Id']}',
                               initiallyExpanded: true,
                               passwordVisible: localShowPassword,
+                              onDeleted: () => Navigator.pop(context),
                               onPasswordVisibleChanged: (show) {
                                 setDialogState(() {
                                   localShowPassword = show;
@@ -219,7 +220,8 @@ extension _VaultCards on _AccountPasswordsScreenState {
   /// By default the card expands when it matched the search, and password
   /// visibility is kept per account for the whole screen. The details dialog
   /// passes [initiallyExpanded], its own [passwordVisible] state with
-  /// [onPasswordVisibleChanged], and [onCopied] to show its copy notice.
+  /// [onPasswordVisibleChanged], [onCopied] to show its copy notice, and
+  /// [onDeleted] to react once the entry was deleted.
   Widget _buildAccountCard(
     Map<String, dynamic> account,
     String accountKey, {
@@ -227,6 +229,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
     bool? passwordVisible,
     ValueChanged<bool>? onPasswordVisibleChanged,
     ValueChanged<String>? onCopied,
+    VoidCallback? onDeleted,
   }) {
     appLog('[ACCOUNT_CARD] Rendering account card with data: ${account.keys.toList()}');
     appLog('[ACCOUNT_CARD] Full account object: $account');
@@ -417,7 +420,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                       ),
                       IconButton(
                         tooltip: 'Delete entry',
-                        onPressed: () => _deleteAccount(account),
+                        onPressed: () => _deleteAccount(account, onDeleted: onDeleted),
                         icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
                       ),
                     ],
@@ -976,8 +979,10 @@ extension _VaultCards on _AccountPasswordsScreenState {
   }
 
   /// Asks for confirmation, then deletes the entry in Safeguard and from the
-  /// offline cache.
-  Future<void> _deleteAccount(Map<String, dynamic> account) async {
+  /// offline cache. [onDeleted] runs as soon as
+  /// Safeguard has deleted it, before the vault reloads; the details dialog
+  /// uses it to close itself.
+  Future<void> _deleteAccount(Map<String, dynamic> account, {VoidCallback? onDeleted}) async {
     final id = account['Id']?.toString() ?? '';
     final endpoint = _accountsData?.endpoint;
     if (id.isEmpty || endpoint == null || _isOfflineMode) return;
@@ -1016,6 +1021,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
       return;
     }
 
+    onDeleted?.call();
     if (widget.currentUsername != null) {
       await _databaseService.deleteCachedPassword(widget.currentUsername!, id);
     }
