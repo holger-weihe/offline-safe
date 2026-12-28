@@ -1038,6 +1038,15 @@ class SafeguardService {
     return folderId;
   }
 
+  /// Renames the folder [folderId] in the Enterprise vault's folder layout
+  /// to [name]. Reads the current layout from Safeguard, renames the folder
+  /// with [renameFolder] and writes the layout back.
+  Future<void> renameEnterpriseFolder(String folderId, String name) async {
+    appLog('[FOLDER] Renaming Enterprise folder $folderId');
+    final tree = await _readEnterpriseFolders();
+    await _writeEnterpriseFolders(renameFolder(tree, folderId, name));
+  }
+
   /// The users and groups a vault entry is shared with.
   ///
   /// Enterprise entries list their shares at `{id}/Shares`. A Personal entry
@@ -1882,6 +1891,42 @@ List<dynamic> addFolder(List<dynamic> tree, String parentFolderId, String name, 
   if (!found) throw StateError('The folder no longer exists.');
   return result;
 }
+
+/// [tree] (the stored Enterprise folder layout) with the folder [folderId]
+/// renamed to [name] (trimmed). Top folders can be renamed too; only the
+/// name changes. Throws a [StateError] with a message for the user if the
+/// name is empty, the folder no longer exists, or another folder next to it
+/// already has that name (ignoring case). [tree] itself is not changed.
+List<dynamic> renameFolder(List<dynamic> tree, String folderId, String name) {
+  final folderName = name.trim();
+  if (folderName.isEmpty) throw StateError('Enter a folder name.');
+  List<dynamic> renamed(List<dynamic> nodes) {
+    final isHere = nodes.whereType<Map<String, dynamic>>().any((n) => n['folderId']?.toString() == folderId);
+    if (isHere) {
+      final taken = nodes.whereType<Map<String, dynamic>>().any((n) =>
+          n.containsKey('folderId') &&
+          n['folderId']?.toString() != folderId &&
+          n['folderName']?.toString().toLowerCase() == folderName.toLowerCase());
+      if (taken) throw StateError('A folder named "$folderName" already exists there.');
+    }
+    return [
+      for (final node in nodes)
+        if (node is Map<String, dynamic> && node['folderId']?.toString() == folderId)
+          {...node, 'folderName': folderName}
+        else if (node is Map<String, dynamic> && node['children'] is List)
+          {...node, 'children': renamed(node['children'] as List)}
+        else
+          node,
+    ];
+  }
+
+  final result = renamed(tree);
+  if (!_containsFolder(result, folderId)) throw StateError('The folder no longer exists.');
+  return result;
+}
+
+bool _containsFolder(List<dynamic> nodes, String folderId) => nodes.whereType<Map<String, dynamic>>().any((n) =>
+    n['folderId']?.toString() == folderId || (n['children'] is List && _containsFolder(n['children'] as List, folderId)));
 
 /// A random version 4 UUID, the form Safeguard uses for folder Ids.
 String newFolderId([Random? random]) {

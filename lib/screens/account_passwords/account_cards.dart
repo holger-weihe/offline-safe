@@ -797,15 +797,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                     size: 20,
                     color: Colors.orange.shade600,
                   ),
-                  title: Text(
-                    displayName,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  title: _folderTitle(displayName, folderId.toString()),
                   subtitle: const Text(
                     '(empty)',
                     style: TextStyle(fontSize: 11, color: Colors.grey),
@@ -828,15 +820,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                     size: 20,
                     color: Colors.orange.shade600,
                   ),
-                  title: Text(
-                    displayName,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w600,
-                      fontSize: 14,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                  title: _folderTitle(displayName, folderId.toString()),
                   subtitle: Text(
                     '${children.length} item(s)',
                     style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
@@ -1121,13 +1105,14 @@ extension _VaultCards on _AccountPasswordsScreenState {
   Future<void> _addFolder() async {
     final choices = _folderChoices();
     if (!_canChangeFolders || choices.isEmpty) return;
-    final result = await showDialog<(String, String)>(
+    final result = await showDialog<(String, String?)>(
       context: context,
-      builder: (_) => _NewFolderDialog(choices: choices),
+      builder: (_) => _FolderDialog(title: 'New folder', action: 'Create', choices: choices),
     );
     if (result == null || !mounted) return;
 
-    final (name, parent) = result;
+    final (name, chosenParent) = result;
+    final parent = chosenParent ?? choices.first.$1;
     try {
       await _safeguardService.createEnterpriseFolder(name, parent);
     } catch (e) {
@@ -1142,6 +1127,62 @@ extension _VaultCards on _AccountPasswordsScreenState {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text('Created the folder "$name".')),
+    );
+    await _loadAccountData();
+  }
+
+  /// Whether the folder [folderId] can be renamed: one of the Enterprise
+  /// vault's own folders, top folders included.
+  bool _canRenameFolder(String folderId) =>
+      _canChangeFolders && folderId != 'root' && folderId != 'unknown';
+
+  /// A folder's name, followed by a rename button when it can be renamed.
+  Widget _folderTitle(String name, String folderId) {
+    final text = Text(
+      name,
+      style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    );
+    if (!_canRenameFolder(folderId)) return text;
+    return Row(
+      children: [
+        Flexible(child: text),
+        IconButton(
+          icon: const Icon(Icons.edit_outlined, size: 18),
+          tooltip: 'Rename folder',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => _renameFolder(folderId, name),
+        ),
+      ],
+    );
+  }
+
+  /// Asks for a new name, then renames the folder [folderId] in the
+  /// Enterprise vault's folder layout on Safeguard and reloads the vault.
+  Future<void> _renameFolder(String folderId, String name) async {
+    if (!_canRenameFolder(folderId)) return;
+    final result = await showDialog<(String, String?)>(
+      context: context,
+      builder: (_) => _FolderDialog(title: 'Rename folder', action: 'Rename', initialName: name),
+    );
+    if (result == null || !mounted) return;
+
+    final (newName, _) = result;
+    try {
+      await _safeguardService.renameEnterpriseFolder(folderId, newName);
+    } catch (e) {
+      if (!mounted) return;
+      final reason = e is StateError ? e.message : loginErrorMessage(e);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not rename the folder "$name": $reason')),
+      );
+      await _loadAccountData();
+      return;
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Renamed the folder "$name" to "$newName".')),
     );
     await _loadAccountData();
   }
@@ -1290,24 +1331,34 @@ extension _VaultCards on _AccountPasswordsScreenState {
 
 }
 
-/// Asks for a new folder's name and the folder to put it in. Returns
-/// (name, parent folder Id), or null when cancelled. [choices] are
-/// (Id, path) pairs; the first is preselected.
+/// Asks for a folder name, for a new folder or a renamed one. With
+/// [choices] ((Id, path) pairs, the first preselected) it also asks which
+/// folder to put the new one in. Returns (name, chosen folder Id or null),
+/// or null when cancelled. The action stays disabled while the name is
+/// empty or still [initialName].
 ///
 /// A widget of its own so the name field's controller is disposed only
 /// after the dialog has finished closing.
-class _NewFolderDialog extends StatefulWidget {
-  const _NewFolderDialog({required this.choices});
+class _FolderDialog extends StatefulWidget {
+  const _FolderDialog({
+    required this.title,
+    required this.action,
+    this.initialName = '',
+    this.choices,
+  });
 
-  final List<(String, String)> choices;
+  final String title;
+  final String action;
+  final String initialName;
+  final List<(String, String)>? choices;
 
   @override
-  State<_NewFolderDialog> createState() => _NewFolderDialogState();
+  State<_FolderDialog> createState() => _FolderDialogState();
 }
 
-class _NewFolderDialogState extends State<_NewFolderDialog> {
-  final _nameController = TextEditingController();
-  late String _parentId = widget.choices.first.$1;
+class _FolderDialogState extends State<_FolderDialog> {
+  late final _nameController = TextEditingController(text: widget.initialName);
+  late String? _parentId = widget.choices?.first.$1;
 
   @override
   void dispose() {
@@ -1318,8 +1369,9 @@ class _NewFolderDialogState extends State<_NewFolderDialog> {
   @override
   Widget build(BuildContext context) {
     final name = _nameController.text.trim();
+    final choices = widget.choices;
     return AlertDialog(
-      title: const Text('New folder'),
+      title: Text(widget.title),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1329,20 +1381,22 @@ class _NewFolderDialogState extends State<_NewFolderDialog> {
             decoration: const InputDecoration(labelText: 'Folder name *'),
             onChanged: (_) => setState(() {}),
           ),
-          const SizedBox(height: 16),
-          DropdownButtonFormField<String>(
-            initialValue: _parentId,
-            isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Inside'),
-            items: [
-              for (final (id, path) in widget.choices)
-                DropdownMenuItem(
-                  value: id,
-                  child: Text(path, overflow: TextOverflow.ellipsis),
-                ),
-            ],
-            onChanged: (value) => setState(() => _parentId = value ?? _parentId),
-          ),
+          if (choices != null) ...[
+            const SizedBox(height: 16),
+            DropdownButtonFormField<String>(
+              initialValue: _parentId,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Inside'),
+              items: [
+                for (final (id, path) in choices)
+                  DropdownMenuItem(
+                    value: id,
+                    child: Text(path, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (value) => setState(() => _parentId = value ?? _parentId),
+            ),
+          ],
         ],
       ),
       actions: [
@@ -1351,8 +1405,10 @@ class _NewFolderDialogState extends State<_NewFolderDialog> {
           child: const Text('Cancel'),
         ),
         ElevatedButton(
-          onPressed: name.isEmpty ? null : () => Navigator.of(context).pop((name, _parentId)),
-          child: const Text('Create'),
+          onPressed: name.isEmpty || name == widget.initialName.trim()
+              ? null
+              : () => Navigator.of(context).pop((name, _parentId)),
+          child: Text(widget.action),
         ),
       ],
     );

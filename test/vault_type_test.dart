@@ -281,6 +281,52 @@ void main() {
     });
   });
 
+  group('renameFolder', () {
+    List<dynamic> layout() => [
+          {
+            'folderId': 'f1',
+            'folderName': 'Unternehmens-Vault',
+            'children': [
+              {'parentId': 'f1', 'enterpriseAccountId': 5},
+              {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Ein Ordner'},
+              {'parentId': 'f1', 'folderId': 'f3', 'folderName': 'Other'},
+            ],
+          },
+        ];
+
+    test('renames a subfolder and keeps everything else', () {
+      final result = renameFolder(layout(), 'f2', '  Renamed ');
+      final children = (result.single as Map<String, dynamic>)['children'] as List;
+      expect(children[1], {'parentId': 'f1', 'folderId': 'f2', 'folderName': 'Renamed'});
+      expect(children[0], {'parentId': 'f1', 'enterpriseAccountId': 5});
+      expect(children[2], {'parentId': 'f1', 'folderId': 'f3', 'folderName': 'Other'});
+    });
+
+    test('renames a top folder, changing only its name', () {
+      final result = renameFolder(layout(), 'f1', 'Vault');
+      final top = result.single as Map<String, dynamic>;
+      expect(top['folderName'], 'Vault');
+      expect(top['children'], (layout().single as Map<String, dynamic>)['children']);
+    });
+
+    test('allows a change of case only', () {
+      final result = renameFolder(layout(), 'f2', 'EIN ORDNER');
+      expect(((result.single as Map<String, dynamic>)['children'] as List)[1]['folderName'], 'EIN ORDNER');
+    });
+
+    test('refuses an empty name, a name used next to it and a missing folder', () {
+      expect(() => renameFolder(layout(), 'f2', '  '), throwsStateError);
+      expect(() => renameFolder(layout(), 'f2', 'other'), throwsStateError);
+      expect(() => renameFolder(layout(), 'gone', 'X'), throwsStateError);
+    });
+
+    test('does not change the layout it was given', () {
+      final input = layout();
+      renameFolder(input, 'f2', 'Renamed');
+      expect(input, layout());
+    });
+  });
+
   group('shares', () {
     test('parses Enterprise shares as Safeguard returns them', () {
       // Shape of the reply from the test appliance for an Enterprise entry.
