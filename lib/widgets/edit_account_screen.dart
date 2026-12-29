@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../utils/auto_hide_password.dart';
 import '../utils/password_generator.dart';
 import 'password_display.dart';
 
@@ -51,7 +52,12 @@ class EditAccountScreen extends StatefulWidget {
   State<EditAccountScreen> createState() => _EditAccountScreenState();
 }
 
-class _EditAccountScreenState extends State<EditAccountScreen> {
+class _EditAccountScreenState extends State<EditAccountScreen>
+    with AutoHidePassword {
+  // A password being typed stays visible until the app leaves the foreground.
+  @override
+  Duration? get autoHideAfter => null;
+
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _accountName;
@@ -62,7 +68,6 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
   DateTime? _originalExpiration;
   DateTime? _expiration;
   bool _changePassword = false;
-  bool _showPassword = false;
   double _length = PasswordGenerator.defaultLength.toDouble();
   bool _numbers = true;
   bool _symbols = true;
@@ -89,7 +94,7 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
       // Start a new entry with a generated password; the user can change it.
       _password.text = PasswordGenerator.generate(_length.round());
       _generated = true;
-      _showPassword = true;
+      setPasswordShown(true);
     }
   }
 
@@ -166,9 +171,9 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
         numbers: _numbers,
         symbols: _symbols,
       );
-      _showPassword = true;
       _generated = true;
     });
+    setPasswordShown(true);
   }
 
   /// Applies a changed generator option and, if the field holds a
@@ -214,11 +219,11 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
                   margin: const EdgeInsets.only(bottom: 12),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.red.shade50,
-                    border: Border.all(color: Colors.red.shade200),
+                    color: Theme.of(context).colorScheme.errorContainer,
+                    border: Border.all(color: Theme.of(context).colorScheme.error),
                     borderRadius: BorderRadius.circular(8),
                   ),
-                  child: Text(_error!, style: TextStyle(color: Colors.red.shade800)),
+                  child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer)),
                 ),
               TextFormField(
                 controller: _name,
@@ -284,7 +289,7 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
               if (_changePassword) ...[
                 TextFormField(
                   controller: _password,
-                  obscureText: !_showPassword,
+                  obscureText: !passwordShown,
                   autocorrect: false,
                   enableSuggestions: false,
                   // Typing replaces a generated password, so options no longer regenerate it.
@@ -294,9 +299,9 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
                     labelText: 'New password',
                     border: const OutlineInputBorder(),
                     suffixIcon: IconButton(
-                      tooltip: _showPassword ? 'Hide password' : 'Show password',
-                      icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
-                      onPressed: () => setState(() => _showPassword = !_showPassword),
+                      tooltip: passwordShown ? 'Hide password' : 'Show password',
+                      icon: Icon(passwordShown ? Icons.visibility_off : Icons.visibility),
+                      onPressed: togglePasswordShown,
                     ),
                   ),
                   validator: (v) => (v == null || v.isEmpty) ? 'Enter or generate a password' : null,
@@ -338,7 +343,7 @@ class _EditAccountScreenState extends State<EditAccountScreen> {
                 Text(
                   'Always upper and lower case letters. No spaces, umlauts or '
                   'other language-specific characters.',
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade700),
+                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                 ),
               ],
             ],

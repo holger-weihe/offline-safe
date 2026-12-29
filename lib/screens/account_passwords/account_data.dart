@@ -54,6 +54,7 @@ extension _VaultData on _AccountPasswordsScreenState {
         // Delete old cached accounts first to prevent duplicates
         await _databaseService.deleteCachedAccountsForUser(widget.currentUsername!);
         await _databaseService.insertCachedAccounts(cachedAccounts);
+        unawaited(_refreshCacheTime());
         appLog('[CACHE_PERSIST] ✅ Persisted ${cachedAccounts.length} accounts to database');
       }
 
@@ -333,6 +334,7 @@ extension _VaultData on _AccountPasswordsScreenState {
       if (cachedAccountsList.isNotEmpty) {
         await _databaseService.deleteCachedAccountsForUser(widget.currentUsername!);
         await _databaseService.insertCachedAccounts(cachedAccountsList);
+        unawaited(_refreshCacheTime());
         appLog('[TREE_PERSIST] ✅ Persisted ${cachedAccountsList.length} accounts to CachedAccounts table');
       }
       
@@ -413,6 +415,7 @@ extension _VaultData on _AccountPasswordsScreenState {
         // Delete old cached accounts first to prevent duplicates
         await _databaseService.deleteCachedAccountsForUser(widget.currentUsername!);
         await _databaseService.insertCachedAccounts(cachedAccounts);
+        unawaited(_refreshCacheTime());
         appLog('[ACCOUNTS] Saved ${cachedAccounts.length} accounts to database (${allAccountIds.length} unique IDs)');
       }
 

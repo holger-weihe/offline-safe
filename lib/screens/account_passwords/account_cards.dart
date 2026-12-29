@@ -30,7 +30,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
               icon: Icon(
                 Icons.arrow_upward,
                 size: 18,
-                color: _sortOrder == 'asc' ? Colors.blue : Colors.grey,
+                color: _sortOrder == 'asc' ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.onSurfaceVariant,
               ),
               onPressed: () => _toggleSortOrder('asc'),
               tooltip: 'Sort A→Z',
@@ -41,7 +41,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
               icon: Icon(
                 Icons.arrow_downward,
                 size: 18,
-                color: _sortOrder == 'desc' ? Colors.blue : Colors.grey,
+                color: _sortOrder == 'desc' ? Theme.of(context).colorScheme.primary : Theme.of(context).colorScheme.onSurfaceVariant,
               ),
               onPressed: () => _toggleSortOrder('desc'),
               tooltip: 'Sort Z→A',
@@ -58,7 +58,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                 _searchQuery.isNotEmpty
                     ? 'No accounts match your search'
                     : 'No accounts available',
-                style: TextStyle(color: Colors.grey.shade600),
+                style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
                 textAlign: TextAlign.center,
               ),
             )
@@ -82,9 +82,9 @@ extension _VaultCards on _AccountPasswordsScreenState {
                   leading: isAccountExpired
                       ? Tooltip(
                           message: 'Account expired on ${formatDateTime(expirationDate)}',
-                          child: Icon(Icons.warning, size: 18, color: Colors.red.shade700),
+                          child: Icon(Icons.warning, size: 18, color: Theme.of(context).colorScheme.error),
                         )
-                      : Icon(Icons.lock, size: 18, color: Colors.blue.shade700),
+                      : Icon(Icons.lock, size: 18, color: Theme.of(context).colorScheme.primary),
                   title: Text(
                     accountName,
                     maxLines: 1,
@@ -110,17 +110,17 @@ extension _VaultCards on _AccountPasswordsScreenState {
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 4),
       decoration: BoxDecoration(
-        border: Border.all(color: Colors.grey.shade300),
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
         borderRadius: BorderRadius.circular(8),
-        color: Colors.white,
+        color: Theme.of(context).colorScheme.surface,
       ),
       child: ListTile(
         leading: isExpired
             ? Tooltip(
                 message: 'Account expired on ${formatDateTime(expirationDate)}',
-                child: Icon(Icons.warning, size: 18, color: Colors.red.shade700),
+                child: Icon(Icons.warning, size: 18, color: Theme.of(context).colorScheme.error),
               )
-            : Icon(Icons.lock, size: 18, color: Colors.blue.shade700),
+            : Icon(Icons.lock, size: 18, color: Theme.of(context).colorScheme.primary),
         title: Text(
           name,
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
@@ -325,9 +325,9 @@ extension _VaultCards on _AccountPasswordsScreenState {
             bottom: 4,
           ),
           decoration: BoxDecoration(
-            border: Border.all(color: Colors.grey.shade200),
+            border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
             borderRadius: BorderRadius.circular(8),
-            color: Colors.grey.shade50,
+            color: Theme.of(context).colorScheme.surfaceContainerLow,
           ),
           child: children.isEmpty
               ? ExpansionTile(
@@ -339,14 +339,14 @@ extension _VaultCards on _AccountPasswordsScreenState {
                     color: Colors.orange.shade600,
                   ),
                   title: _folderTitle(displayName, folderId.toString()),
-                  subtitle: const Text(
+                  subtitle: Text(
                     '(empty)',
-                    style: TextStyle(fontSize: 11, color: Colors.grey),
+                    style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ),
                   // An empty folder has nothing to expand; offer to delete it.
                   trailing: _canDeleteFolder(folderId.toString(), depth: depth)
                       ? IconButton(
-                          icon: const Icon(Icons.delete_outline, color: Colors.red),
+                          icon: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
                           tooltip: 'Delete folder',
                           onPressed: () => _deleteFolder(folderId.toString(), displayName),
                         )
@@ -364,7 +364,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                   title: _folderTitle(displayName, folderId.toString()),
                   subtitle: Text(
                     '${children.length} item(s)',
-                    style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                    style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ),
                   children: [
                     Padding(
@@ -573,8 +573,8 @@ extension _VaultCards on _AccountPasswordsScreenState {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('Delete'),
@@ -831,8 +831,8 @@ extension _VaultCards on _AccountPasswordsScreenState {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('Delete'),

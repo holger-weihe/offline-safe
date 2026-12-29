@@ -110,8 +110,8 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
             ),
             onPressed: () => Navigator.of(dialogContext).pop(true),
             child: const Text('Stop sharing'),
@@ -306,7 +306,7 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text(_error!, style: TextStyle(color: Colors.red.shade700)),
+            Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
             const SizedBox(height: 16),
             OutlinedButton(onPressed: _load, child: const Text('Try again')),
           ],
@@ -327,7 +327,7 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
             _shares.isEmpty ? 'Not shared with anyone.' : 'Shared with:',
-            style: TextStyle(color: Colors.grey.shade700),
+            style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
           ),
         ),
         for (final share in _shares)
@@ -337,7 +337,7 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
             subtitle: share.expires == null ? null : Text(_formatExpiry(share.expires!)),
             trailing: IconButton(
               tooltip: 'Stop sharing',
-              icon: Icon(Icons.person_remove_outlined, color: Colors.red.shade700),
+              icon: Icon(Icons.person_remove_outlined, color: Theme.of(context).colorScheme.error),
               onPressed: _busy ? null : () => _remove(share),
             ),
           ),
@@ -349,7 +349,7 @@ class _ShareAccountScreenState extends State<ShareAccountScreen> {
               _candidates.isEmpty
                   ? 'Safeguard offers no one to share with.'
                   : 'Shared with everyone Safeguard offers.',
-              style: TextStyle(color: Colors.grey.shade600),
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
           ),
       ],

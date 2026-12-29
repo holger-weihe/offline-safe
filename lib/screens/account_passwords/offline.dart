@@ -498,6 +498,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
           // Update database with the merged fresh data
           await _databaseService.deleteCachedAccountsForUser(widget.currentUsername!);
           await _databaseService.insertCachedAccounts(mergedCachedAccounts);
+          unawaited(_refreshCacheTime());
           appLog('[OFFLINE] [PERSIST] ✅ Updated database with ${mergedCachedAccounts.length} merged fresh accounts');
         }
 
@@ -752,6 +753,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
           
           await _databaseService.deleteCachedAccountsForUser(widget.currentUsername!);
           await _databaseService.insertCachedAccounts(cachedAccounts);
+          unawaited(_refreshCacheTime());
           appLog('[SYNC_OFFLINE] ✅ Persisted ${cachedAccounts.length} accounts (${allAccountIds.length} unique IDs)');
           
           // Persist account tree

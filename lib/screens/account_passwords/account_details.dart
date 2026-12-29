@@ -23,8 +23,8 @@ class _AccountDetailsPage extends StatefulWidget {
   State<_AccountDetailsPage> createState() => _AccountDetailsPageState();
 }
 
-class _AccountDetailsPageState extends State<_AccountDetailsPage> {
-  bool _showPassword = false;
+class _AccountDetailsPageState extends State<_AccountDetailsPage>
+    with AutoHidePassword {
 
   _AccountPasswordsScreenState get _vault => widget.vault;
 
@@ -82,7 +82,7 @@ class _AccountDetailsPageState extends State<_AccountDetailsPage> {
               ),
             IconButton(
               tooltip: 'Delete entry',
-              icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
+              icon: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
               onPressed: () => _vault._deleteAccount(
                 entry,
                 onDeleted: () {
@@ -137,7 +137,7 @@ class _AccountDetailsPageState extends State<_AccountDetailsPage> {
               ),
       ),
       child: text.isEmpty
-          ? Text(emptyText, style: TextStyle(color: Colors.grey.shade600))
+          ? Text(emptyText, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))
           : SelectableText(text),
     );
   }
@@ -166,33 +166,24 @@ class _AccountDetailsPageState extends State<_AccountDetailsPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 IconButton(
-                  tooltip: _showPassword ? 'Hide password' : 'Show password',
-                  icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
-                  onPressed: () => setState(() => _showPassword = !_showPassword),
+                  tooltip: passwordShown ? 'Hide password' : 'Show password',
+                  icon: Icon(passwordShown ? Icons.visibility_off : Icons.visibility),
+                  onPressed: togglePasswordShown,
                 ),
                 IconButton(
                   tooltip: 'Copy Password',
                   icon: const Icon(Icons.content_copy, size: 20),
-                  onPressed: () => _vault._copyToClipboard(password),
+                  onPressed: () => copyPasswordWithNotice(context, password),
                 ),
               ],
             ),
           ),
-          child: _showPassword
-              ? RichText(text: TextSpan(children: buildColoredPasswordSpans(password)))
+          child: passwordShown
+              ? RichText(text: TextSpan(children: buildColoredPasswordSpans(password, colors: PasswordColors.of(context))))
               : Text(maskPassword(password), style: const TextStyle(fontFamily: 'monospace')),
         ),
         const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 4,
-          children: [
-            buildColorLegendItem('Numbers', Colors.orange),
-            buildColorLegendItem('Special', Colors.blue),
-            buildColorLegendItem('Upper', Colors.black),
-            buildColorLegendItem('Lower', Colors.red),
-          ],
-        ),
+        buildPasswordLegend(context),
       ];
     }
 
@@ -202,18 +193,18 @@ class _AccountDetailsPageState extends State<_AccountDetailsPage> {
         children: [
           const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
           const SizedBox(width: 8),
-          Text('Loading password...', style: TextStyle(color: Colors.grey.shade600)),
+          Text('Loading password...', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
         ],
       );
     } else if (offline) {
       message = Text(
         'Password not cached. Go online to view password.',
-        style: TextStyle(color: Colors.orange.shade800),
+        style: TextStyle(color: StatusColors.of(context, StatusKind.warning).accent),
       );
     } else if (error != null) {
-      message = Text('Error loading password: $error', style: TextStyle(color: Colors.red.shade700));
+      message = Text('Error loading password: $error', style: TextStyle(color: Theme.of(context).colorScheme.error));
     } else {
-      message = Text('No password available.', style: TextStyle(color: Colors.grey.shade600));
+      message = Text('No password available.', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant));
     }
     return [
       InputDecorator(

@@ -15,6 +15,7 @@ import 'package:sgpwmobile/utils/app_log.dart';
 import 'package:sgpwmobile/utils/server_address.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
 import '../widgets/safeguard_password_dialog.dart';
+import '../utils/status_colors.dart';
 
 class SetupScreen extends StatefulWidget {
   final ConfigurationManager configManager;
@@ -974,6 +975,27 @@ class _SetupScreenState extends State<SetupScreen> {
         ),
       );
 
+  /// What each login section holds, shown under its closed header.
+  String get _certificateSummary {
+    if (_certificateContent != null && _privateKeyContent != null) {
+      return 'Certificate and private key loaded';
+    }
+    if (_certificateContent != null) return 'Private key missing';
+    return 'Not set up';
+  }
+
+  String get _passwordSummary {
+    if (_passwordLoginTestFailed) return 'Test login failed';
+    final user = _passwordLoginUsernameController.text.trim();
+    if (_selectedAuthProvider != null && user.isNotEmpty) {
+      return '$user ($_selectedAuthProvider)';
+    }
+    return 'Not set up';
+  }
+
+  String get _browserSummary =>
+      _browserLogin ? 'Used instead of the password prompt' : 'Off';
+
   @override
   Widget build(BuildContext context) {
     if (!widget.isStandalone) {
@@ -990,7 +1012,59 @@ class _SetupScreenState extends State<SetupScreen> {
     );
   }
 
+  /// The settings scroll; the error and Save stay in a bar at the bottom, so
+  /// a tap on Save is never taken as stopping a scroll. The bar steps aside
+  /// while the keyboard is open.
   Widget _buildContent() {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return Column(
+      children: [
+        Expanded(child: _buildSettings()),
+        if (!keyboardOpen) _buildSaveBar(),
+      ],
+    );
+  }
+
+  Widget _buildSaveBar() {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainer,
+      elevation: 3,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_errorMessage != null) ...[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 120),
+                  child: SingleChildScrollView(
+                    child: StatusBox.text(
+                      kind: StatusKind.error,
+                      icon: Icons.error,
+                      text: _errorMessage!,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              FilledButton.icon(
+                onPressed: _isLoading ? null : _saveConfiguration,
+                icon: _isLoading ? _buttonSpinner(context) : const Icon(Icons.save),
+                label: const Text('Save Configuration'),
+                style: _primaryButtonStyle(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettings() {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(
@@ -1022,9 +1096,9 @@ class _SetupScreenState extends State<SetupScreen> {
             title: Row(
               children: [
                 if (_certificateContent != null && _privateKeyContent != null)
-                  Icon(Icons.check_circle, color: Colors.green.shade700, size: 20)
+                  Icon(Icons.check_circle, color: StatusColors.of(context, StatusKind.success).accent, size: 20)
                 else
-                  Icon(Icons.info_outline, color: Colors.grey.shade700, size: 20),
+                  Icon(Icons.info_outline, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 20),
                 const SizedBox(width: 12),
                 const Text(
                   'Certificate Login',
@@ -1035,6 +1109,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
               ],
             ),
+            subtitle: Text(_certificateSummary),
             children: [
               Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -1049,55 +1124,21 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       'Optional: client certificate for certificate login. '
                       'A PFX/P12 file holds the certificate and its private key in one file. '
                       'A PEM file may also contain the private key.',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                     ),
                     const SizedBox(height: 12),
-                    if (_certificateContent != null)
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.green.shade50,
-                          border: Border.all(color: Colors.green),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.check_circle, color: Colors.green),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Certificate loaded (${_certificateContent!.length} bytes)',
-                                style: const TextStyle(color: Colors.green),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          border: Border.all(color: Colors.grey.shade300),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.info, color: Colors.grey),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'No certificate selected',
-                                style: TextStyle(color: Colors.grey),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    StatusBox.text(
+                      kind: _certificateContent != null ? StatusKind.success : StatusKind.neutral,
+                      icon: _certificateContent != null ? Icons.check_circle : Icons.info_outline,
+                      text: _certificateContent != null
+                          ? 'Certificate loaded (\${_certificateContent!.length} bytes)'
+                          : 'No certificate selected',
+                      padding: const EdgeInsets.all(8),
+                    ),
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
                       onPressed: _isLoading ? null : _pickCertificate,
@@ -1113,53 +1154,19 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       'Only needed for a PEM certificate whose file does not contain the private key',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                     ),
                     const SizedBox(height: 12),
-                    if (_privateKeyContent != null)
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.green.shade50,
-                          border: Border.all(color: Colors.green),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.check_circle, color: Colors.green),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Private key loaded (${_privateKeyContent!.length} bytes)',
-                                style: const TextStyle(color: Colors.green),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          border: Border.all(color: Colors.grey.shade300),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.info, color: Colors.grey),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'No private key selected',
-                                style: TextStyle(color: Colors.grey),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    StatusBox.text(
+                      kind: _privateKeyContent != null ? StatusKind.success : StatusKind.neutral,
+                      icon: _privateKeyContent != null ? Icons.check_circle : Icons.info_outline,
+                      text: _privateKeyContent != null
+                          ? 'Private key loaded (\${_privateKeyContent!.length} bytes)'
+                          : 'No private key selected',
+                      padding: const EdgeInsets.all(8),
+                    ),
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
                       onPressed: _isLoading ? null : _pickPrivateKey,
@@ -1185,11 +1192,11 @@ class _SetupScreenState extends State<SetupScreen> {
             title: Row(
               children: [
                 if (_passwordLoginTestFailed)
-                  Icon(Icons.error, color: Colors.red.shade700, size: 20)
+                  Icon(Icons.error, color: Theme.of(context).colorScheme.error, size: 20)
                 else if (_selectedAuthProvider != null && _passwordLoginUsernameController.text.isNotEmpty)
-                  Icon(Icons.check_circle, color: Colors.green.shade700, size: 20)
+                  Icon(Icons.check_circle, color: StatusColors.of(context, StatusKind.success).accent, size: 20)
                 else
-                  Icon(Icons.info_outline, color: Colors.grey.shade700, size: 20),
+                  Icon(Icons.info_outline, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 20),
                 const SizedBox(width: 12),
                 const Text(
                   'Password Login',
@@ -1200,6 +1207,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
               ],
             ),
+            subtitle: Text(_passwordSummary),
             children: [
               Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -1299,9 +1307,9 @@ class _SetupScreenState extends State<SetupScreen> {
             title: Row(
               children: [
                 if (_browserLogin)
-                  Icon(Icons.check_circle, color: Colors.green.shade700, size: 20)
+                  Icon(Icons.check_circle, color: StatusColors.of(context, StatusKind.success).accent, size: 20)
                 else
-                  Icon(Icons.info_outline, color: Colors.grey.shade700, size: 20),
+                  Icon(Icons.info_outline, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 20),
                 const SizedBox(width: 12),
                 const Text(
                   'Browser Login',
@@ -1312,6 +1320,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
               ],
             ),
+            subtitle: Text(_browserSummary),
             children: [
               Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -1358,36 +1367,7 @@ class _SetupScreenState extends State<SetupScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 24),
-          if (_errorMessage != null)
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Theme.of(context).colorScheme.errorContainer,
-                border: Border.all(color: Theme.of(context).colorScheme.error),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.error, color: Theme.of(context).colorScheme.error),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _errorMessage!,
-                      style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _isLoading ? null : _saveConfiguration,
-            icon: _isLoading ? _buttonSpinner(context) : const Icon(Icons.save),
-            label: const Text('Save Configuration'),
-            style: _primaryButtonStyle(),
-          ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 32),
           FilledButton.icon(
             onPressed: _isLoading ? null : _clearConfiguration,
             icon: const Icon(Icons.delete_outline),

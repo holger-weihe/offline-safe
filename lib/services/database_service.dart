@@ -808,6 +808,23 @@ class DatabaseService {
     }
   }
 
+  /// When the offline copy of [username]'s vault (a storage scope) was last
+  /// written, or null if there is none.
+  Future<DateTime?> getLatestCacheTime(String username) async {
+    try {
+      final db = await getDatabase(username);
+      final rows = await db.rawQuery(
+        'SELECT MAX(cached_at) AS latest FROM $cachedAccountsTable WHERE username = ?',
+        [username],
+      );
+      final latest = rows.isEmpty ? null : rows.first['latest'];
+      return latest is String ? DateTime.tryParse(latest) : null;
+    } catch (e) {
+      appLog('Error reading the cache time for $username: $e');
+      return null;
+    }
+  }
+
   /// Get a single cached account by ID
   Future<CachedAccount?> getCachedAccountById(
     String username,

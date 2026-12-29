@@ -246,12 +246,12 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.red[100],
+                    color: Theme.of(context).colorScheme.errorContainer,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _errorMessage!,
-                    style: TextStyle(color: Colors.red[900]),
+                    style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
                   ),
                 ),
               if (_errorMessage != null) const SizedBox(height: 16),
@@ -327,7 +327,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.blue[50],
+                        color: Theme.of(context).colorScheme.secondaryContainer,
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -337,7 +337,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                         '• One lowercase letter\n'
                         '• One number\n'
                         r'• One special character (!@#$%^&*)',
-                        style: TextStyle(fontSize: 12, color: Colors.blue[900]),
+                        style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSecondaryContainer),
                       ),
                     ),
                     const SizedBox(height: 16),

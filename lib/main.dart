@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'models/user.dart';
 import 'models/auth_token.dart';
 import 'services/configuration_manager.dart';
@@ -17,6 +18,7 @@ import 'services/vault_type_store.dart';
 import 'models/local_vault.dart';
 import 'utils/storage_scope.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
+import 'utils/secure_clipboard.dart';
 
 import 'screens/account_passwords_screen.dart';
 
@@ -31,10 +33,19 @@ class MyApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Offline Safe',
+      // Follows the system's light or dark setting.
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
         useMaterial3: true,
       ),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: Colors.blue,
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      themeMode: ThemeMode.system,
       home: const AppNavigator(),
     );
   }
@@ -70,6 +81,10 @@ class _AppNavigatorState extends State<AppNavigator> {
   static const int _passwordVaultIndex = 1;
   static const int _vaultsIndex = 2;
   int _currentScreenIndex = _vaultsIndex; // Start at the Vaults list
+  // When Back was last pressed on the Vaults list; a second press within
+  // [_exitWindow] closes the app.
+  DateTime? _lastBackOnVaults;
+  static const _exitWindow = Duration(seconds: 2);
   /// Set when a Safeguard vault was opened or created before it was set up:
   /// the first successful Setup save then opens its Password Vault.
   bool _openVaultAfterSetup = false;
@@ -299,6 +314,9 @@ class _AppNavigatorState extends State<AppNavigator> {
   }
 
   void _handleLogout() {
+    // Do not leave a copied password behind for the next user.
+    SecureClipboard.clearNow();
+
     // Forget the user's data key: cached passwords stay encrypted until
     // the next login.
     if (_currentUser != null) {
@@ -340,6 +358,24 @@ class _AppNavigatorState extends State<AppNavigator> {
     setState(() {
       _loginUsername = newUser.username;
     });
+  }
+
+  /// Back on the Vaults list: the first press asks for a second one.
+  void _backOnVaults() {
+    final now = DateTime.now();
+    final last = _lastBackOnVaults;
+    if (last != null && now.difference(last) < _exitWindow) {
+      _lastBackOnVaults = null;
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackOnVaults = now;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+        content: Text('Press Back again to exit'),
+        duration: _exitWindow,
+      ));
   }
 
   @override
@@ -390,13 +426,18 @@ class _AppNavigatorState extends State<AppNavigator> {
             ? 'Safeguard Setup'
             : (_screenTitles[shownIndex] ?? 'Offline Safe');
 
-    // Back on Setup or the Password Vault returns to the Vaults list.
+    // Back on Setup or the Password Vault returns to the Vaults list. On the
+    // Vaults list it closes the app only when pressed twice, as the next
+    // start needs another login.
     return PopScope(
-      canPop: shownIndex == _vaultsIndex,
+      canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && shownIndex != _vaultsIndex) {
+        if (didPop) return;
+        if (shownIndex != _vaultsIndex) {
           _showVaults();
+          return;
         }
+        _backOnVaults();
       },
       child: Scaffold(
       appBar: AppBar(
@@ -485,13 +526,13 @@ class _AppNavigatorState extends State<AppNavigator> {
                     ],
                   ),
                 ),
-                const PopupMenuItem<String>(
+                PopupMenuItem<String>(
                   value: 'logout',
                   child: Row(
                     children: [
-                      Icon(Icons.logout, size: 20, color: Colors.red),
-                      SizedBox(width: 12),
-                      Text('Logout', style: TextStyle(color: Colors.red)),
+                      Icon(Icons.logout, size: 20, color: Theme.of(context).colorScheme.error),
+                      const SizedBox(width: 12),
+                      Text('Logout', style: TextStyle(color: Theme.of(context).colorScheme.error)),
                     ],
                   ),
                 ),
@@ -522,12 +563,12 @@ class _AppNavigatorState extends State<AppNavigator> {
                 child: Tooltip(
                   message: 'Click to manage avatar',
                   child: CircleAvatar(
-                    backgroundColor: Colors.grey[300],
+                    backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                     backgroundImage: _avatarBase64 != null && _avatarBase64!.isNotEmpty
                         ? MemoryImage(base64Decode(_avatarBase64!))
                         : null,
                     child: _avatarBase64 == null || _avatarBase64!.isEmpty
-                        ? const Icon(Icons.person, color: Colors.grey)
+                        ? Icon(Icons.person, color: Theme.of(context).colorScheme.onSurfaceVariant)
                         : null,
                   ),
                 ),

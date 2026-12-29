@@ -42,6 +42,9 @@ class MainActivity : FlutterFragmentActivity() {
         val tlsHandler = TlsChannelHandler(this)
         tlsHandler.setupChannel(flutterEngine)
 
+        // Password copies that are marked sensitive and cleared again
+        ClipboardChannelHandler(this).setupChannel(flutterEngine)
+
         // Setup biometric method channel
         setupBiometricChannel(flutterEngine)
     }

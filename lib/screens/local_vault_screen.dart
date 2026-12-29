@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 
 import '../models/local_vault.dart';
 import '../services/local_vault_store.dart';
+import '../utils/auto_hide_password.dart';
+import '../utils/secure_clipboard.dart';
 import '../widgets/edit_account_screen.dart';
 import '../widgets/password_display.dart';
 
@@ -143,9 +145,9 @@ class LocalEntryDetailsScreen extends StatefulWidget {
   State<LocalEntryDetailsScreen> createState() => _LocalEntryDetailsScreenState();
 }
 
-class _LocalEntryDetailsScreenState extends State<LocalEntryDetailsScreen> {
+class _LocalEntryDetailsScreenState extends State<LocalEntryDetailsScreen>
+    with AutoHidePassword {
   late LocalVaultEntry _entry = widget.entry;
-  bool _showPassword = false;
 
   void _copy(String value) {
     Clipboard.setData(ClipboardData(text: value));
@@ -270,33 +272,24 @@ class _LocalEntryDetailsScreenState extends State<LocalEntryDetailsScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: _showPassword ? 'Hide password' : 'Show password',
-                      icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
-                      onPressed: () => setState(() => _showPassword = !_showPassword),
+                      tooltip: passwordShown ? 'Hide password' : 'Show password',
+                      icon: Icon(passwordShown ? Icons.visibility_off : Icons.visibility),
+                      onPressed: togglePasswordShown,
                     ),
                     IconButton(
                       tooltip: 'Copy Password',
                       icon: const Icon(Icons.content_copy, size: 20),
-                      onPressed: () => _copy(password),
+                      onPressed: () => copyPasswordWithNotice(context, password),
                     ),
                   ],
                 ),
               ),
-              child: _showPassword
-                  ? RichText(text: TextSpan(children: buildColoredPasswordSpans(password)))
+              child: passwordShown
+                  ? RichText(text: TextSpan(children: buildColoredPasswordSpans(password, colors: PasswordColors.of(context))))
                   : Text(maskPassword(password), style: const TextStyle(fontFamily: 'monospace')),
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              children: [
-                buildColorLegendItem('Numbers', Colors.orange),
-                buildColorLegendItem('Special', Colors.blue),
-                buildColorLegendItem('Upper', Colors.black),
-                buildColorLegendItem('Lower', Colors.red),
-              ],
-            ),
+            buildPasswordLegend(context),
           ],
         ],
       ),

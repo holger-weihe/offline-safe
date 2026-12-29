@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
+import '../utils/status_colors.dart';
 import 'package:flutter/services.dart';
 import 'package:collection/collection.dart';
 import '../models/account_tree.dart';
@@ -18,6 +20,9 @@ import 'setup_screen.dart';
 import '../widgets/password_display.dart';
 import '../widgets/safeguard_password_dialog.dart';
 import '../widgets/edit_account_screen.dart';
+import '../utils/auto_hide_password.dart';
+import '../utils/secure_clipboard.dart';
+import '../utils/time_ago.dart';
 import '../widgets/share_account_screen.dart';
 
 part 'account_passwords/auth.dart';
@@ -81,6 +86,9 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   bool _isOfflineMode = true;
   bool _isFetchingAllPasswords = false; // ← PREVENT concurrent password caching
   String? _errorMessage;
+  // When the offline copy was last written, for the status row.
+  DateTime? _cachedAt;
+  Timer? _ageTimer;
   String? _lastLoadedUsername; // Track which user's data is currently loaded
   AccountsDataResponse? _accountsData; // Current view data: DB in offline mode, API in online mode
   final Map<String, dynamic> _folders = {};
@@ -137,6 +145,21 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     _searchController.addListener(_onSearchChanged);
     _loadStoredVaultType();
     _initializeOfflineMode();
+    unawaited(_refreshCacheTime());
+    // Keeps "Offline copy saved 5 min ago" current.
+    _ageTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && _isOfflineMode) setState(() {});
+    });
+  }
+
+  /// Reads when this vault's offline copy was last written.
+  Future<void> _refreshCacheTime() async {
+    final scope = widget.currentUsername;
+    if (scope == null) return;
+    final cachedAt = await _databaseService.getLatestCacheTime(scope);
+    if (mounted && cachedAt != _cachedAt) {
+      setState(() => _cachedAt = cachedAt);
+    }
   }
 
   /// Read the vault type remembered for the current user.
@@ -186,15 +209,18 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
       _isOfflineMode = true;
       _isListViewMode = false;
       _storedVaultType = null;
+      _cachedAt = null;
 
       // Reload for new user
       _loadStoredVaultType();
       _initializeOfflineMode();
+      unawaited(_refreshCacheTime());
     }
   }
 
   @override
   void dispose() {
+    _ageTimer?.cancel();
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
     _vaultChanged.dispose();
@@ -490,11 +516,11 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.search_off, size: 64, color: Colors.grey.shade400),
+              Icon(Icons.search_off, size: 64, color: Theme.of(context).colorScheme.outline),
               const SizedBox(height: 16),
               Text(
                 'No accounts match "$_searchQuery"',
-                style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+                style: TextStyle(fontSize: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -571,6 +597,46 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     );
   }
 
+  /// Says whether the vault shows live data or the offline copy, and how
+  /// old that copy is. The switch next to it changes the mode.
+  Widget _buildModeStatus(BuildContext context) {
+    final theme = Theme.of(context);
+    final online = !_isOfflineMode;
+    final cachedAt = _cachedAt;
+    final detail = online
+        ? 'Live data from Safeguard'
+        : cachedAt == null
+            ? 'No offline copy yet'
+            : 'Offline copy saved ${describeAge(cachedAt)}';
+    return Row(
+      children: [
+        Icon(
+          online ? Icons.cloud_done : Icons.cloud_off,
+          color: online ? theme.colorScheme.primary : theme.colorScheme.tertiary,
+        ),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                online ? 'Online' : 'Offline',
+                style: theme.textTheme.titleSmall,
+              ),
+              Text(
+                detail,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   /// Room below the last entry so the "Add entry" button does not cover it.
   EdgeInsets get _listBottomPadding =>
       EdgeInsets.only(bottom: _isOfflineMode ? 0 : 88);
@@ -589,29 +655,14 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
           : null,
       body: Column(
         children: [
-          // Offline/Online toggle
+          // Online/offline status and switch
           Container(
-            padding: const EdgeInsets.all(12),
-            color: Colors.grey[100],
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            color: Theme.of(context).colorScheme.surfaceContainer,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      _isOfflineMode ? Icons.cloud_off : Icons.cloud,
-                      color: _isOfflineMode ? Colors.orange : Colors.blue,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Online',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
+                Expanded(child: _buildModeStatus(context)),
                 // On = online, off = offline with the cached passwords.
                 Switch(
                   value: !_isOfflineMode,
@@ -654,15 +705,15 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
           if (!_isPersonalVault)
           Container(
             padding: const EdgeInsets.all(12),
-            color: Colors.grey[100],
+            color: Theme.of(context).colorScheme.surfaceContainer,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.account_tree,
-                      color: Colors.blue,
+                      color: Theme.of(context).colorScheme.primary,
                     ),
                     const SizedBox(width: 8),
                     const Text(
