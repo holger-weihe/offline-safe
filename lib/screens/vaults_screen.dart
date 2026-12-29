@@ -1,8 +1,16 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/local_vault.dart';
 import '../services/local_vault_store.dart';
+import '../utils/status_colors.dart';
+import '../utils/time_ago.dart';
 import 'local_vault_screen.dart';
+
+/// An entry of a Safeguard vault's offline copy, for the search across
+/// vaults. Passwords are not part of it.
+typedef SafeguardEntryName = ({String name, String accountName});
 
 /// The first screen after login: the user's vaults.
 ///
@@ -34,6 +42,19 @@ class VaultsScreen extends StatefulWidget {
   /// Safeguard vault was set up.
   final int refreshToken;
 
+  /// The Safeguard vault with a live session, if any.
+  final String? connectedVaultId;
+
+  /// When a Safeguard vault's offline copy was last saved, or null.
+  final Future<DateTime?> Function(LocalVault vault)? safeguardCacheTimeOf;
+
+  /// The entries of a Safeguard vault's offline copy, for the search.
+  final Future<List<SafeguardEntryName>> Function(LocalVault vault)? safeguardEntriesOf;
+
+  /// Opens a Safeguard vault with its search set to [query], from a search
+  /// result.
+  final void Function(LocalVault vault, String query)? onOpenSafeguardEntry;
+
   const VaultsScreen({
     super.key,
     required this.store,
@@ -43,6 +64,10 @@ class VaultsScreen extends StatefulWidget {
     required this.onSafeguardCreated,
     required this.onDeleteSafeguard,
     this.refreshToken = 0,
+    this.connectedVaultId,
+    this.safeguardCacheTimeOf,
+    this.safeguardEntriesOf,
+    this.onOpenSafeguardEntry,
   });
 
   @override
@@ -52,8 +77,21 @@ class VaultsScreen extends StatefulWidget {
 class _VaultsScreenState extends State<VaultsScreen> {
   List<LocalVault> _vaults = const [];
   Map<String, String?> _addresses = const {};
+  Map<String, DateTime?> _cacheTimes = const {};
   bool _loading = true;
   String? _error;
+
+  // Search across all vaults.
+  final TextEditingController _searchController = TextEditingController();
+  String _query = '';
+  List<_SearchHit>? _index; // Built on the first search after a load
+  bool _indexing = false;
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -73,13 +111,20 @@ class _VaultsScreenState extends State<VaultsScreen> {
       final addresses = <String, String?>{
         for (final v in vaults.where((v) => v.isSafeguard)) v.id: await widget.safeguardAddressOf(v),
       };
+      final cacheTimes = <String, DateTime?>{
+        for (final v in vaults.where((v) => v.isSafeguard)) v.id: await widget.safeguardCacheTimeOf?.call(v),
+      };
       if (!mounted) return;
       setState(() {
         _vaults = vaults;
         _addresses = addresses;
+        _cacheTimes = cacheTimes;
+        _index = null;
         _loading = false;
         _error = null;
       });
+      // Search results shown while the vaults reload are built again.
+      if (_query.trim().isNotEmpty) unawaited(_buildIndex());
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -186,8 +231,137 @@ class _VaultsScreenState extends State<VaultsScreen> {
   }
 
   String _subtitle(LocalVault vault) {
-    if (vault.isSafeguard) return _addresses[vault.id] ?? 'Safeguard · not set up yet';
+    if (vault.isSafeguard) {
+      final address = _addresses[vault.id];
+      if (address == null) return 'Safeguard · not set up yet';
+      final cachedAt = _cacheTimes[vault.id];
+      final copy = cachedAt == null ? 'No offline copy yet' : 'Offline copy saved ${describeAge(cachedAt)}';
+      return '$address\n$copy';
+    }
     return vault.entryCount == 1 ? '1 entry' : '${vault.entryCount} entries';
+  }
+
+  bool _isConnected(LocalVault vault) => vault.isSafeguard && vault.id == widget.connectedVaultId;
+
+  /// Collects the entries of every vault for the search: a local vault's
+  /// entries, and the offline copy of each Safeguard vault.
+  Future<void> _buildIndex() async {
+    if (_indexing) return;
+    _indexing = true;
+    final hits = <_SearchHit>[];
+    for (final vault in _vaults) {
+      try {
+        if (vault.isSafeguard) {
+          final entries = await widget.safeguardEntriesOf?.call(vault) ?? const [];
+          for (final e in entries) {
+            hits.add(_SearchHit(vault, e.name, e.accountName));
+          }
+        } else {
+          for (final e in await widget.store.listEntries(vault.id)) {
+            hits.add(_SearchHit(vault, e.name, e.accountName, localEntry: e));
+          }
+        }
+      } catch (_) {
+        // A vault that cannot be read is left out of the results.
+      }
+    }
+    _indexing = false;
+    if (mounted) setState(() => _index = hits);
+  }
+
+  void _onSearch(String value) {
+    setState(() => _query = value);
+    if (value.trim().isNotEmpty && _index == null) _buildIndex();
+  }
+
+  Future<void> _openHit(_SearchHit hit) async {
+    final entry = hit.localEntry;
+    if (entry == null) {
+      widget.onOpenSafeguardEntry?.call(hit.vault, hit.name);
+      return;
+    }
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => LocalEntryDetailsScreen(store: widget.store, entry: entry),
+    ));
+    await _load();
+  }
+
+  Widget _buildSearchField() {
+    return TextField(
+      controller: _searchController,
+      decoration: InputDecoration(
+        hintText: 'Search all vaults...',
+        prefixIcon: const Icon(Icons.search),
+        suffixIcon: _query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.clear),
+                onPressed: () {
+                  _searchController.clear();
+                  _onSearch('');
+                },
+              ),
+        border: const OutlineInputBorder(),
+      ),
+      onChanged: _onSearch,
+    );
+  }
+
+  List<Widget> _buildResults(ColorScheme colors) {
+    final index = _index;
+    if (index == null) {
+      return const [Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()))];
+    }
+    final query = _query.trim().toLowerCase();
+    final hits = index.where((h) => h.matches(query)).toList();
+    if (hits.isEmpty) {
+      return [
+        Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            'No entries match "${_query.trim()}".',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: colors.onSurfaceVariant),
+          ),
+        ),
+      ];
+    }
+    return [
+      for (final hit in hits)
+        Card(
+          child: ListTile(
+            leading: Icon(Icons.lock, color: colors.primary),
+            title: Text(hit.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(
+              [if (hit.accountName.isNotEmpty) hit.accountName, 'in ${hit.vault.name}'].join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: Icon(hit.vault.isSafeguard ? Icons.shield_outlined : Icons.chevron_right),
+            onTap: () => _openHit(hit),
+          ),
+        ),
+      if (_vaults.any((v) => v.isSafeguard))
+        Padding(
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            'Safeguard vaults are searched in their offline copy.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 12, color: colors.onSurfaceVariant),
+          ),
+        ),
+    ];
+  }
+
+  Widget _vaultIcon(LocalVault vault, ColorScheme colors) {
+    final icon = Icon(vault.isSafeguard ? Icons.shield : Icons.inventory_2, color: colors.primary);
+    if (!_isConnected(vault)) return icon;
+    return Badge(
+      backgroundColor: StatusColors.of(context, StatusKind.success).accent,
+      smallSize: 10,
+      child: icon,
+    );
   }
 
   @override
@@ -205,6 +379,13 @@ class _VaultsScreenState extends State<VaultsScreen> {
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Text(_error!, style: TextStyle(color: colors.error)),
                   ),
+                if (_vaults.isNotEmpty) ...[
+                  _buildSearchField(),
+                  const SizedBox(height: 12),
+                ],
+                if (_query.trim().isNotEmpty)
+                  ..._buildResults(colors)
+                else ...[
                 if (_vaults.isEmpty && _error == null)
                   Padding(
                     padding: const EdgeInsets.all(24),
@@ -218,8 +399,29 @@ class _VaultsScreenState extends State<VaultsScreen> {
                 for (final vault in _vaults)
                   Card(
                     child: ListTile(
-                      leading: Icon(vault.isSafeguard ? Icons.shield : Icons.inventory_2, color: colors.primary),
-                      title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                      leading: _vaultIcon(vault, colors),
+                      title: Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              vault.name,
+                              style: const TextStyle(fontWeight: FontWeight.w600),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          if (_isConnected(vault)) ...[
+                            const SizedBox(width: 8),
+                            Text(
+                              'Connected',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: StatusColors.of(context, StatusKind.success).accent,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      isThreeLine: vault.isSafeguard && _addresses[vault.id] != null,
                       subtitle: Text(_subtitle(vault)),
                       trailing: IconButton(
                         tooltip: 'Edit vault',
@@ -229,6 +431,7 @@ class _VaultsScreenState extends State<VaultsScreen> {
                       onTap: () => _openVault(vault),
                     ),
                   ),
+                ],
               ],
             ),
       floatingActionButton: FloatingActionButton.extended(
@@ -238,6 +441,21 @@ class _VaultsScreenState extends State<VaultsScreen> {
       ),
     );
   }
+}
+
+/// One entry found by the search across vaults.
+class _SearchHit {
+  final LocalVault vault;
+  final String name;
+  final String accountName;
+
+  /// Set for an entry of a local vault.
+  final LocalVaultEntry? localEntry;
+
+  _SearchHit(this.vault, this.name, this.accountName, {this.localEntry});
+
+  bool matches(String lowerQuery) =>
+      name.toLowerCase().contains(lowerQuery) || accountName.toLowerCase().contains(lowerQuery);
 }
 
 enum _VaultAction { save, delete, setup }

@@ -1,11 +1,10 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
 
 import '../models/local_vault.dart';
 import '../services/local_vault_store.dart';
-import '../utils/auto_hide_password.dart';
 import '../utils/secure_clipboard.dart';
 import '../widgets/edit_account_screen.dart';
+import '../widgets/entry_details_view.dart';
 import '../widgets/password_display.dart';
 
 /// The entries of one vault kept on this device.
@@ -24,6 +23,10 @@ class _LocalVaultScreenState extends State<LocalVaultScreen> {
   bool _loading = true;
   String? _error;
   String _search = '';
+
+  // Two-pane layout on wide screens: the entry shown in the right pane.
+  bool _twoPane = false;
+  String? _selectedId;
 
   @override
   void initState() {
@@ -73,14 +76,99 @@ class _LocalVaultScreenState extends State<LocalVaultScreen> {
   }
 
   Future<void> _openEntry(LocalVaultEntry entry) async {
+    if (_twoPane) {
+      setState(() => _selectedId = entry.id);
+      return;
+    }
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => LocalEntryDetailsScreen(store: widget.store, entry: entry),
     ));
     await _load();
   }
 
+  /// Swipe actions on an entry row: right copies the password, left
+  /// deletes the entry after asking.
+  Widget _swipeable(LocalVaultEntry entry, Widget child) {
+    final colors = Theme.of(context).colorScheme;
+    Widget background(IconData icon, String label, Color color, Color onColor, Alignment alignment) {
+      return Container(
+        decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        alignment: alignment,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: onColor),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(color: onColor, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      );
+    }
+
+    return Dismissible(
+      key: ValueKey('swipe-${entry.id}'),
+      background: background(Icons.content_copy, 'Copy password', colors.primaryContainer,
+          colors.onPrimaryContainer, Alignment.centerLeft),
+      secondaryBackground: background(Icons.delete_outline, 'Delete', colors.errorContainer,
+          colors.onErrorContainer, Alignment.centerRight),
+      confirmDismiss: (direction) async {
+        if (direction == DismissDirection.startToEnd) {
+          if (entry.password.isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text('"${entry.name}" has no password.')),
+            );
+          } else {
+            await copyPasswordWithNotice(context, entry.password);
+          }
+          return false;
+        }
+        final deleted = await deleteLocalEntry(context, widget.store, entry);
+        if (deleted && _selectedId == entry.id) _selectedId = null;
+        // The row goes away with the reload, not with the swipe.
+        if (deleted) await _load();
+        return false;
+      },
+      child: child,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      _twoPane = constraints.maxWidth >= twoPaneMinWidth;
+      final list = _buildList(context);
+      if (!_twoPane) return list;
+      final selected = _entries.where((e) => e.id == _selectedId).firstOrNull;
+      return Scaffold(
+        appBar: AppBar(title: Text(widget.vault.name)),
+        body: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(width: (constraints.maxWidth * 0.45).clamp(360.0, 480.0), child: list),
+            const VerticalDivider(width: 1),
+            Expanded(
+              child: selected == null
+                  ? const NoEntrySelected()
+                  : LocalEntryDetailsScreen(
+                      key: ValueKey('pane-${selected.id}'),
+                      store: widget.store,
+                      entry: selected,
+                      embedded: true,
+                      onChanged: (deleted) async {
+                        if (deleted) setState(() => _selectedId = null);
+                        await _load();
+                      },
+                    ),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
+  Widget _buildList(BuildContext context) {
     final query = _search.trim().toLowerCase();
     final shown = query.isEmpty
         ? _entries
@@ -90,7 +178,7 @@ class _LocalVaultScreenState extends State<LocalVaultScreen> {
             .toList();
 
     return Scaffold(
-      appBar: AppBar(title: Text(widget.vault.name)),
+      appBar: _twoPane ? null : AppBar(title: Text(widget.vault.name)),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
@@ -113,15 +201,16 @@ class _LocalVaultScreenState extends State<LocalVaultScreen> {
                     child: Center(child: Text('No entries yet. Use "Add entry" to create one.')),
                   ),
                 for (final entry in shown)
-                  Card(
+                  _swipeable(entry, Card(
                     child: ListTile(
+                      selected: _twoPane && entry.id == _selectedId,
                       leading: Icon(Icons.lock, color: Theme.of(context).colorScheme.primary),
                       title: Text(entry.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                       subtitle: entry.accountName.isEmpty ? null : Text(entry.accountName),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () => _openEntry(entry),
                     ),
-                  ),
+                  )),
               ],
             ),
       floatingActionButton: FloatingActionButton.extended(
@@ -133,27 +222,67 @@ class _LocalVaultScreenState extends State<LocalVaultScreen> {
   }
 }
 
-/// One entry of a local vault: its fields with copy buttons, the password
-/// hidden until shown and then colour-coded, and Edit and Delete.
+/// Asks for confirmation, then deletes [entry]. True when deleted.
+Future<bool> deleteLocalEntry(BuildContext context, LocalVaultStore store, LocalVaultEntry entry) async {
+  final colors = Theme.of(context).colorScheme;
+  final messenger = ScaffoldMessenger.of(context);
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Delete entry?'),
+      content: Text('Delete "${entry.name}"? This cannot be undone.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text('Delete', style: TextStyle(color: colors.error)),
+        ),
+      ],
+    ),
+  );
+  if (ok != true) return false;
+  try {
+    await store.deleteEntry(entry.id);
+  } catch (e) {
+    messenger.showSnackBar(SnackBar(content: Text('Could not delete "${entry.name}": $e')));
+    return false;
+  }
+  messenger.showSnackBar(SnackBar(content: Text('Deleted "${entry.name}".')));
+  return true;
+}
+
+/// One entry of a local vault, shown with the same details view as a
+/// Safeguard entry (widgets/entry_details_view.dart), with Edit and Delete.
+///
+/// On a wide screen it is shown in the vault's right pane ([embedded]);
+/// it then calls [onChanged] after an edit or a delete instead of closing.
 class LocalEntryDetailsScreen extends StatefulWidget {
   final LocalVaultStore store;
   final LocalVaultEntry entry;
+  final bool embedded;
 
-  const LocalEntryDetailsScreen({super.key, required this.store, required this.entry});
+  /// Called with true after a delete, false after an edit.
+  final ValueChanged<bool>? onChanged;
+
+  const LocalEntryDetailsScreen({
+    super.key,
+    required this.store,
+    required this.entry,
+    this.embedded = false,
+    this.onChanged,
+  });
 
   @override
   State<LocalEntryDetailsScreen> createState() => _LocalEntryDetailsScreenState();
 }
 
-class _LocalEntryDetailsScreenState extends State<LocalEntryDetailsScreen>
-    with AutoHidePassword {
+class _LocalEntryDetailsScreenState extends State<LocalEntryDetailsScreen> {
   late LocalVaultEntry _entry = widget.entry;
 
-  void _copy(String value) {
-    Clipboard.setData(ClipboardData(text: value));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Copied to clipboard'), duration: Duration(seconds: 2)),
-    );
+  @override
+  void didUpdateWidget(LocalEntryDetailsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.entry, widget.entry)) _entry = widget.entry;
   }
 
   Future<void> _edit() async {
@@ -174,52 +303,17 @@ class _LocalEntryDetailsScreenState extends State<LocalEntryDetailsScreen>
     ));
     if (saved == true && updated != null && mounted) {
       setState(() => _entry = updated!);
+      widget.onChanged?.call(false);
     }
   }
 
   Future<void> _delete() async {
-    final colors = Theme.of(context).colorScheme;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Delete entry?'),
-        content: Text('Delete "${_entry.name}"? This cannot be undone.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text('Delete', style: TextStyle(color: colors.error)),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-    await widget.store.deleteEntry(_entry.id);
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    Navigator.of(context).pop();
-    messenger.showSnackBar(SnackBar(content: Text('Deleted "${_entry.name}".')));
-  }
-
-  Widget _field(String label, Object? value, {String emptyText = '(Not set)', String? error}) {
-    final text = value?.toString() ?? '';
-    return InputDecorator(
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-        errorText: error,
-        suffixIcon: text.isEmpty
-            ? null
-            : IconButton(
-                tooltip: 'Copy $label',
-                icon: const Icon(Icons.content_copy, size: 20),
-                onPressed: () => _copy(text),
-              ),
-      ),
-      child: text.isEmpty
-          ? Text(emptyText, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))
-          : SelectableText(text),
-    );
+    if (!await deleteLocalEntry(context, widget.store, _entry) || !mounted) return;
+    if (widget.embedded) {
+      widget.onChanged?.call(true);
+    } else {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -229,69 +323,34 @@ class _LocalEntryDetailsScreenState extends State<LocalEntryDetailsScreen>
     final expired = expiration != null && DateTime.now().isAfter(expiration);
     final password = entry.password;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(entry.name),
-        actions: [
-          IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit), onPressed: _edit),
-          IconButton(
-            tooltip: 'Delete',
-            icon: Icon(Icons.delete, color: Theme.of(context).colorScheme.error),
-            onPressed: _delete,
-          ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _field('Name', entry.fields['Name']),
-          const SizedBox(height: 12),
-          _field('Account Name', entry.fields['AccountName']),
-          const SizedBox(height: 12),
-          _field('URL', entry.fields['Url']),
-          const SizedBox(height: 12),
-          _field('Notes', entry.fields['Notes']),
-          const SizedBox(height: 12),
-          _field('Created', formatDateTime(entry.createdAt)),
-          const SizedBox(height: 12),
-          _field('Changed', formatDateTime(entry.updatedAt)),
-          const SizedBox(height: 12),
-          _field(
+    return EntryDetailsFrame(
+      embedded: widget.embedded,
+      title: entry.name,
+      actions: [
+        IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit), onPressed: _edit),
+        IconButton(
+          tooltip: 'Delete',
+          icon: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
+          onPressed: _delete,
+        ),
+      ],
+      body: EntryDetailsView(
+        key: ValueKey('local-entry-${entry.id}'),
+        fields: [
+          EntryField('Name', entry.fields['Name']),
+          EntryField('Account Name', entry.fields['AccountName']),
+          EntryField('URL', entry.fields['Url']),
+          EntryField('Notes', entry.fields['Notes']),
+          EntryField('Created', formatDateTime(entry.createdAt)),
+          EntryField('Changed', formatDateTime(entry.updatedAt)),
+          EntryField(
             'Expiration',
             expiration != null ? formatDateTime(expiration) : null,
             emptyText: '(No expiration)',
             error: expired ? 'This entry has expired.' : null,
           ),
-          if (password.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            InputDecorator(
-              decoration: InputDecoration(
-                labelText: 'Password',
-                border: const OutlineInputBorder(),
-                suffixIcon: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton(
-                      tooltip: passwordShown ? 'Hide password' : 'Show password',
-                      icon: Icon(passwordShown ? Icons.visibility_off : Icons.visibility),
-                      onPressed: togglePasswordShown,
-                    ),
-                    IconButton(
-                      tooltip: 'Copy Password',
-                      icon: const Icon(Icons.content_copy, size: 20),
-                      onPressed: () => copyPasswordWithNotice(context, password),
-                    ),
-                  ],
-                ),
-              ),
-              child: passwordShown
-                  ? RichText(text: TextSpan(children: buildColoredPasswordSpans(password, colors: PasswordColors.of(context))))
-                  : Text(maskPassword(password), style: const TextStyle(fontFamily: 'monospace')),
-            ),
-            const SizedBox(height: 8),
-            buildPasswordLegend(context),
-          ],
         ],
+        password: password.isEmpty ? null : EntryPassword.value(password),
       ),
     );
   }

@@ -1,31 +1,42 @@
 part of '../account_passwords_screen.dart';
 
 /// The details page of one vault entry, opened by tapping the entry in the
-/// tree view or the account list. It shows the entry's fields like the
-/// New entry / Edit entry screen does, read-only, each with a copy button,
-/// and the password hidden until shown, then colour-coded.
+/// tree view or the account list. It uses the same details view as local
+/// vault entries (widgets/entry_details_view.dart): the fields read-only,
+/// each with a copy button, and the password hidden until shown, then
+/// colour-coded.
 ///
-/// Online, its app bar offers the entry's actions: Edit, Share, Move (an
-/// Enterprise entry with somewhere to move to) and Delete. They are the
-/// vault screen's own actions; the page rebuilds from the vault screen's
-/// data whenever that changes, so it shows the saved values after an edit
-/// and the password once it has been fetched. It closes when the entry is
-/// deleted.
+/// Online, it offers the entry's actions: Edit, Share, Move (an Enterprise
+/// entry with somewhere to move to) and Delete. They are the vault screen's
+/// own actions; the page rebuilds from the vault screen's data whenever
+/// that changes, so it shows the saved values after an edit and the
+/// password once it has been fetched.
+///
+/// On a wide screen it is shown in the vault screen's right pane
+/// ([embedded]) instead of as a page of its own. When the entry is deleted,
+/// a page closes and a pane calls [onDeleted].
 class _AccountDetailsPage extends StatefulWidget {
   final _AccountPasswordsScreenState vault;
 
   /// The entry as the tree view or the account list had it.
   final Map<String, dynamic> account;
 
-  const _AccountDetailsPage({required this.vault, required this.account});
+  final bool embedded;
+  final VoidCallback? onDeleted;
+
+  const _AccountDetailsPage({
+    super.key,
+    required this.vault,
+    required this.account,
+    this.embedded = false,
+    this.onDeleted,
+  });
 
   @override
   State<_AccountDetailsPage> createState() => _AccountDetailsPageState();
 }
 
-class _AccountDetailsPageState extends State<_AccountDetailsPage>
-    with AutoHidePassword {
-
+class _AccountDetailsPageState extends State<_AccountDetailsPage> {
   _AccountPasswordsScreenState get _vault => widget.vault;
 
   String get _id => widget.account['Id']?.toString() ?? '';
@@ -37,14 +48,28 @@ class _AccountDetailsPageState extends State<_AccountDetailsPage>
   @override
   void initState() {
     super.initState();
+    _fetchPassword();
+  }
+
+  @override
+  void didUpdateWidget(_AccountDetailsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.account['Id'] != widget.account['Id']) _fetchPassword();
+  }
+
+  void _fetchPassword() {
     final hasPassword = widget.account['HasPassword'] ?? _vault._accountsById[_id]?['HasPassword'] ?? false;
     if (hasPassword == true && _id.isNotEmpty && !_vault._passwordCache.containsKey(_id)) {
-      _vault._fetchPasswordIfNeeded(_entry);
+      // Not during build: the fetch marks the password as loading.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _vault._fetchPasswordIfNeeded(_entry);
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.embedded) return _buildPage(context);
     return ValueListenableBuilder<int>(
       valueListenable: _vault._vaultChanged,
       builder: (context, _, _) => _buildPage(context),
@@ -59,158 +84,86 @@ class _AccountDetailsPageState extends State<_AccountDetailsPage>
     final (created, expiration) = _vault._entryDates(entry);
     final isExpired = expiration != null && DateTime.now().isAfter(expiration);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [
-          if (canChange) ...[
+    return EntryDetailsFrame(
+      embedded: widget.embedded,
+      title: name,
+      actions: [
+        if (canChange) ...[
+          IconButton(
+            tooltip: 'Edit entry',
+            icon: const Icon(Icons.edit),
+            onPressed: () => _vault._editAccount(entry),
+          ),
+          IconButton(
+            tooltip: 'Share entry',
+            icon: const Icon(Icons.share_outlined),
+            onPressed: () => _vault._shareAccount(entry),
+          ),
+          if (canMove)
             IconButton(
-              tooltip: 'Edit entry',
-              icon: const Icon(Icons.edit),
-              onPressed: () => _vault._editAccount(entry),
+              tooltip: 'Move to folder',
+              icon: const Icon(Icons.drive_file_move_outlined),
+              onPressed: () => _vault._moveAccount(entry),
             ),
-            IconButton(
-              tooltip: 'Share entry',
-              icon: const Icon(Icons.share_outlined),
-              onPressed: () => _vault._shareAccount(entry),
+          IconButton(
+            tooltip: 'Delete entry',
+            icon: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
+            onPressed: () => _vault._deleteAccount(
+              entry,
+              onDeleted: () {
+                if (!mounted) return;
+                if (widget.embedded) {
+                  widget.onDeleted?.call();
+                } else {
+                  Navigator.of(context).pop();
+                }
+              },
             ),
-            if (canMove)
-              IconButton(
-                tooltip: 'Move to folder',
-                icon: const Icon(Icons.drive_file_move_outlined),
-                onPressed: () => _vault._moveAccount(entry),
-              ),
-            IconButton(
-              tooltip: 'Delete entry',
-              icon: Icon(Icons.delete_outline, color: Theme.of(context).colorScheme.error),
-              onPressed: () => _vault._deleteAccount(
-                entry,
-                onDeleted: () {
-                  if (mounted) Navigator.of(context).pop();
-                },
-              ),
-            ),
-          ],
+          ),
         ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _field('Name', entry['Name']),
-          const SizedBox(height: 12),
-          _field('Account Name', entry['AccountName']),
-          const SizedBox(height: 12),
-          _field('URL', entry['Url'] ?? entry['URL']),
-          const SizedBox(height: 12),
-          _field('Notes', entry['Notes']),
-          const SizedBox(height: 12),
-          _field('Created', created != null ? formatDateTime(created) : null, emptyText: '(Not available)'),
-          const SizedBox(height: 12),
-          _field(
+      ],
+      body: EntryDetailsView(
+        key: ValueKey('safeguard-entry-$_id'),
+        fields: [
+          EntryField('Name', entry['Name']),
+          EntryField('Account Name', entry['AccountName']),
+          EntryField('URL', entry['Url'] ?? entry['URL']),
+          EntryField('Notes', entry['Notes']),
+          EntryField('Created', created != null ? formatDateTime(created) : null, emptyText: '(Not available)'),
+          EntryField(
             'Expiration',
             expiration != null ? formatDateTime(expiration) : null,
             emptyText: '(No expiration)',
             error: isExpired ? 'This entry has expired.' : null,
           ),
-          const SizedBox(height: 12),
-          ..._passwordSection(entry),
         ],
+        password: _passwordState(entry),
       ),
     );
   }
 
-  /// A read-only field in the style of the edit screen, with a copy button
-  /// when it has a value.
-  Widget _field(String label, Object? value, {String emptyText = '(Not set)', String? error}) {
-    final text = value?.toString() ?? '';
-    return InputDecorator(
-      decoration: InputDecoration(
-        labelText: label,
-        border: const OutlineInputBorder(),
-        errorText: error,
-        suffixIcon: text.isEmpty
-            ? null
-            : IconButton(
-                tooltip: 'Copy $label',
-                icon: const Icon(Icons.content_copy, size: 20),
-                onPressed: () => _vault._copyToClipboard(text),
-              ),
-      ),
-      child: text.isEmpty
-          ? Text(emptyText, style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant))
-          : SelectableText(text),
-    );
-  }
-
-  /// The password, hidden until shown, then colour-coded with a legend; or
-  /// why it cannot be shown.
-  List<Widget> _passwordSection(Map<String, dynamic> entry) {
-    final hasPassword = entry['HasPassword'] ?? false;
-    if (hasPassword != true) return const [];
+  /// What the password section shows: the password, or why it cannot be
+  /// shown. Null when the entry has no password.
+  EntryPassword? _passwordState(Map<String, dynamic> entry) {
+    if ((entry['HasPassword'] ?? false) != true) return null;
 
     final data = _vault._passwordCache[_id] ?? const <String, dynamic>{};
     final password = (data['Password'] ?? data['password'] ?? '').toString();
     final expired = data['status'] == 'account_expired';
     final offline = data['status'] == 'offline';
     final error = data['error'];
-    final loading = data['status'] == 'loading' ||
-        (password.isEmpty && error == null && !offline && !expired);
 
-    if (password.isNotEmpty) {
-      return [
-        InputDecorator(
-          decoration: InputDecoration(
-            labelText: 'Password',
-            border: const OutlineInputBorder(),
-            suffixIcon: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: passwordShown ? 'Hide password' : 'Show password',
-                  icon: Icon(passwordShown ? Icons.visibility_off : Icons.visibility),
-                  onPressed: togglePasswordShown,
-                ),
-                IconButton(
-                  tooltip: 'Copy Password',
-                  icon: const Icon(Icons.content_copy, size: 20),
-                  onPressed: () => copyPasswordWithNotice(context, password),
-                ),
-              ],
-            ),
-          ),
-          child: passwordShown
-              ? RichText(text: TextSpan(children: buildColoredPasswordSpans(password, colors: PasswordColors.of(context))))
-              : Text(maskPassword(password), style: const TextStyle(fontFamily: 'monospace')),
-        ),
-        const SizedBox(height: 8),
-        buildPasswordLegend(context),
-      ];
-    }
-
-    final Widget message;
-    if (loading) {
-      message = Row(
-        children: [
-          const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-          const SizedBox(width: 8),
-          Text('Loading password...', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant)),
-        ],
-      );
-    } else if (offline) {
-      message = Text(
+    if (password.isNotEmpty) return EntryPassword.value(password);
+    if (offline) {
+      return const EntryPassword.message(
         'Password not cached. Go online to view password.',
-        style: TextStyle(color: StatusColors.of(context, StatusKind.warning).accent),
+        kind: StatusKind.warning,
       );
-    } else if (error != null) {
-      message = Text('Error loading password: $error', style: TextStyle(color: Theme.of(context).colorScheme.error));
-    } else {
-      message = Text('No password available.', style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant));
     }
-    return [
-      InputDecorator(
-        decoration: const InputDecoration(labelText: 'Password', border: OutlineInputBorder()),
-        child: message,
-      ),
-    ];
+    if (error != null) {
+      return EntryPassword.message('Error loading password: $error', kind: StatusKind.error);
+    }
+    if (data['status'] == 'loading' || !expired) return const EntryPassword.loading();
+    return const EntryPassword.message('No password available.');
   }
 }

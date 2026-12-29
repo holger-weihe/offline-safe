@@ -78,7 +78,8 @@ extension _VaultCards on _AccountPasswordsScreenState {
                 final expirationDate = expirationDateStr != null ? DateTime.tryParse(expirationDateStr) : null;
                 final isAccountExpired = expirationDate != null && DateTime.now().isAfter(expirationDate);
                 
-                return ListTile(
+                return _swipeable(account, ListTile(
+                  selected: _isSelected(account),
                   leading: isAccountExpired
                       ? Tooltip(
                           message: 'Account expired on ${formatDateTime(expirationDate)}',
@@ -93,7 +94,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                   trailing: const Icon(Icons.chevron_right, size: 18),
                   onTap: () => _openAccount(account),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 8),
-                );
+                ));
               },
             ),
         ],
@@ -114,7 +115,8 @@ extension _VaultCards on _AccountPasswordsScreenState {
         borderRadius: BorderRadius.circular(8),
         color: Theme.of(context).colorScheme.surface,
       ),
-      child: ListTile(
+      child: _swipeable(account, ListTile(
+        selected: _isSelected(account),
         leading: isExpired
             ? Tooltip(
                 message: 'Account expired on ${formatDateTime(expirationDate)}',
@@ -129,7 +131,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
         ),
         trailing: const Icon(Icons.chevron_right, size: 18),
         onTap: () => _openAccount(account),
-      ),
+      )),
     );
   }
 
@@ -158,11 +160,109 @@ extension _VaultCards on _AccountPasswordsScreenState {
     return (find('CreatedDate'), find('ExpirationDate'));
   }
 
-  /// Opens the details page of the entry [account].
+  /// Opens the details of the entry [account]: in the right pane of the
+  /// two-pane layout, or else as a page of its own.
   void _openAccount(Map<String, dynamic> account) {
+    if (_twoPane) {
+      _setState(() => _selectedAccount = account);
+      return;
+    }
     Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => _AccountDetailsPage(vault: this, account: account)),
     );
+  }
+
+  /// Whether [account] is the entry shown in the right pane.
+  bool _isSelected(Map<String, dynamic> account) {
+    final id = account['Id']?.toString();
+    return _twoPane && id != null && id == _selectedAccount?['Id']?.toString();
+  }
+
+  /// Swipe actions on an entry row: right copies the password, left
+  /// deletes the entry (online, and only entries the user may change).
+  /// The row itself never goes away: a deleted entry disappears when the
+  /// vault reloads.
+  Widget _swipeable(Map<String, dynamic> account, Widget child) {
+    final colors = Theme.of(context).colorScheme;
+    final canDelete = !_isOfflineMode && _canEditAccount(account);
+    Widget background(IconData icon, String label, Color color, Color onColor, Alignment alignment) {
+      return Container(
+        color: color,
+        alignment: alignment,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, color: onColor),
+            const SizedBox(width: 8),
+            Text(label, style: TextStyle(color: onColor, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      );
+    }
+
+    return Dismissible(
+      key: ValueKey('swipe-${account['Id']}'),
+      direction: canDelete ? DismissDirection.horizontal : DismissDirection.startToEnd,
+      background: background(Icons.content_copy, 'Copy password', colors.primaryContainer,
+          colors.onPrimaryContainer, Alignment.centerLeft),
+      secondaryBackground: background(Icons.delete_outline, 'Delete', colors.errorContainer,
+          colors.onErrorContainer, Alignment.centerRight),
+      confirmDismiss: (direction) async {
+        if (direction == DismissDirection.startToEnd) {
+          await _copyPasswordFromList(account);
+        } else {
+          await _deleteAccount(account, onDeleted: () {
+            if (_isSelected(account)) _setState(() => _selectedAccount = null);
+          });
+        }
+        return false;
+      },
+      child: child,
+    );
+  }
+
+  /// Copies the password of [account] from the entry list, fetching it
+  /// first when online and not fetched yet.
+  Future<void> _copyPasswordFromList(Map<String, dynamic> account) async {
+    final id = account['Id']?.toString() ?? '';
+    final entry = <String, dynamic>{...account, ...?_accountsById[id]};
+    final name = (entry['Name'] ?? entry['AccountName'] ?? 'This entry').toString();
+    void tell(String text) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(text)));
+    }
+
+    String? cached() {
+      final data = _passwordCache[id];
+      final password = (data?['Password'] ?? data?['password'] ?? '').toString();
+      return password.isEmpty ? null : password;
+    }
+
+    if (id.isEmpty || entry['HasPassword'] != true) {
+      tell('"$name" has no password.');
+      return;
+    }
+    var password = cached();
+    if (password == null && !_isOfflineMode) {
+      if (_passwordCache[id]?['status'] == 'loading') {
+        tell('The password of "$name" is still loading.');
+        return;
+      }
+      _passwordCache.remove(id); // Try again after an earlier error
+      await _fetchPasswordIfNeeded(entry);
+      password = cached();
+    }
+    if (!mounted) return;
+    if (password == null) {
+      tell(_isOfflineMode
+          ? 'The password of "$name" is not in the offline copy. Go online to copy it.'
+          : 'Could not load the password of "$name".');
+      return;
+    }
+    await copyPasswordWithNotice(context, password);
   }
 
   /// Build tree node widget (handles both folders and accounts)

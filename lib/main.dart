@@ -250,6 +250,25 @@ class _AppNavigatorState extends State<AppNavigator> {
     });
   }
 
+  /// The storage scope of a Safeguard vault of the logged-in user,
+  /// registered so its offline copy can be read.
+  String _scopeOf(LocalVault vault) {
+    final username = _currentUser!.username;
+    final scope = StorageScope.forSafeguardVault(username, vault.id);
+    StorageScope.register(scope, username);
+    return scope;
+  }
+
+  /// Opens a Safeguard vault from a search result on the Vaults screen,
+  /// with the vault's own search set to [query].
+  Future<void> _openSafeguardWithSearch(LocalVault vault, String query) async {
+    await _openSafeguard(vault);
+    if (!mounted || _currentScreenIndex != _passwordVaultIndex) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      (_accountPasswordsKey.currentState as dynamic)?.setSearchQuery(query);
+    });
+  }
+
   /// Opens a Safeguard vault: its Password Vault, or Setup when it is not
   /// set up yet (the first save then opens the Password Vault).
   Future<void> _openSafeguard(LocalVault vault) async {
@@ -653,6 +672,15 @@ class _AppNavigatorState extends State<AppNavigator> {
             onSafeguardSetup: _openSafeguardSetup,
             onSafeguardCreated: (vault) => _openSafeguardSetup(vault, openVaultAfterSave: true),
             onDeleteSafeguard: _deleteSafeguardData,
+            connectedVaultId: _currentSessionToken != null && !_currentSessionToken!.isExpired
+                ? _activeVault?.id
+                : null,
+            safeguardCacheTimeOf: (vault) => _databaseService.getLatestCacheTime(_scopeOf(vault)),
+            safeguardEntriesOf: (vault) async => [
+              for (final a in await _databaseService.getCachedAccountsForUser(_scopeOf(vault)))
+                (name: a.name, accountName: a.accountName ?? ''),
+            ],
+            onOpenSafeguardEntry: _openSafeguardWithSearch,
           ),
         ],
       ),

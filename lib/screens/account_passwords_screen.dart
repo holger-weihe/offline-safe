@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import '../utils/status_colors.dart';
-import 'package:flutter/services.dart';
 import 'package:collection/collection.dart';
 import '../models/account_tree.dart';
 import '../models/cached_account.dart';
@@ -20,7 +19,7 @@ import 'setup_screen.dart';
 import '../widgets/password_display.dart';
 import '../widgets/safeguard_password_dialog.dart';
 import '../widgets/edit_account_screen.dart';
-import '../utils/auto_hide_password.dart';
+import '../widgets/entry_details_view.dart';
 import '../utils/secure_clipboard.dart';
 import '../utils/time_ago.dart';
 import '../widgets/share_account_screen.dart';
@@ -105,6 +104,10 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   bool _treeViewExpanded = true; // Tree View section collapse state
   String _sortOrder = 'asc'; // Sort order for account list ('asc' or 'desc')
   final List<Map<String, dynamic>> _flatAccountList = []; // Cached flat account list
+
+  // Two-pane layout on wide screens: the entry shown in the right pane.
+  bool _twoPane = false;
+  Map<String, dynamic>? _selectedAccount;
 
   // Vault type seen the last time the vault was loaded online, kept across
   // app restarts so the offline vault knows it too.
@@ -206,6 +209,7 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
       _searchController.clear();
       _searchQuery = '';
       _errorMessage = null;
+      _selectedAccount = null;
       _isOfflineMode = true;
       _isListViewMode = false;
       _storedVaultType = null;
@@ -233,6 +237,12 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     });
   }
 
+  /// Sets the search field, for example from a search result on the
+  /// Vaults screen. Called by the parent through its key.
+  void setSearchQuery(String query) {
+    _searchController.text = query;
+  }
+
   void _toggleViewMode() {
     setState(() {
       _isListViewMode = !_isListViewMode;
@@ -254,16 +264,6 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
         _loadAccountData();
       }
     }
-  }
-
-  void _copyToClipboard(String value) {
-    Clipboard.setData(ClipboardData(text: value));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Copied to clipboard'),
-        duration: Duration(seconds: 2),
-      ),
-    );
   }
 
   /// Lower-case text a search is matched against: the name shown on the
@@ -641,8 +641,55 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   EdgeInsets get _listBottomPadding =>
       EdgeInsets.only(bottom: _isOfflineMode ? 0 : 88);
 
+  /// The entry list or tree, which can be pulled down to reload it from
+  /// Safeguard while online.
+  Widget _buildEntries() {
+    final scrollView = SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: _listBottomPadding,
+      child: _showListView ? _buildAccountListSection() : _buildTreeViewSection(),
+    );
+    return RefreshIndicator(
+      onRefresh: _loadAccountData,
+      notificationPredicate: (notification) => !_isOfflineMode && notification.depth == 0,
+      child: scrollView,
+    );
+  }
+
+  /// The right pane of the two-pane layout: the chosen entry's details.
+  Widget _buildDetailsPane() {
+    final selected = _selectedAccount;
+    final id = selected?['Id']?.toString();
+    // Gone after a reload, for example deleted elsewhere.
+    final gone = id != null && !_isLoading && _accountsById.isNotEmpty && !_accountsById.containsKey(id);
+    if (selected == null || id == null || gone) return const NoEntrySelected();
+    return _AccountDetailsPage(
+      key: ValueKey('pane-$id'),
+      vault: this,
+      account: selected,
+      embedded: true,
+      onDeleted: () => setState(() => _selectedAccount = null),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      _twoPane = constraints.maxWidth >= twoPaneMinWidth;
+      final vault = _buildVault(context);
+      if (!_twoPane) return vault;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: (constraints.maxWidth * 0.45).clamp(360.0, 480.0), child: vault),
+          const VerticalDivider(width: 1),
+          Expanded(child: _buildDetailsPane()),
+        ],
+      );
+    });
+  }
+
+  Widget _buildVault(BuildContext context) {
     return Scaffold(
       // AppBar is handled by main.dart in the parent scaffold
       // New entries go straight to Safeguard, so only online.
@@ -736,11 +783,7 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
             ),
           ),
           // Content - show list or tree based on mode
-          Expanded(
-            child: _showListView
-                ? SingleChildScrollView(padding: _listBottomPadding, child: _buildAccountListSection())
-                : SingleChildScrollView(padding: _listBottomPadding, child: _buildTreeViewSection()),
-          ),
+          Expanded(child: _buildEntries()),
         ],
       ),
     );

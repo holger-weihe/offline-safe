@@ -89,3 +89,13 @@ Future<void> copyPasswordWithNotice(BuildContext context, String password) async
     ),
   );
 }
+
+/// Copies [text] (a name, URL or note, not a password) and says so.
+Future<void> copyTextWithNotice(BuildContext context, String text) async {
+  final messenger = ScaffoldMessenger.of(context);
+  await Clipboard.setData(ClipboardData(text: text));
+  messenger.hideCurrentSnackBar();
+  messenger.showSnackBar(
+    const SnackBar(content: Text('Copied to clipboard'), duration: Duration(seconds: 2)),
+  );
+}

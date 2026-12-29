@@ -3,6 +3,8 @@ import 'package:flutter/services.dart';
 
 import '../utils/auto_hide_password.dart';
 import '../utils/password_generator.dart';
+import '../utils/password_strength.dart';
+import '../utils/status_colors.dart';
 import 'password_display.dart';
 
 /// What the user changed in [EditAccountScreen].
@@ -293,7 +295,7 @@ class _EditAccountScreenState extends State<EditAccountScreen>
                   autocorrect: false,
                   enableSuggestions: false,
                   // Typing replaces a generated password, so options no longer regenerate it.
-                  onChanged: (_) => _generated = false,
+                  onChanged: (_) => setState(() => _generated = false),
                   style: const TextStyle(fontFamily: 'monospace'),
                   decoration: InputDecoration(
                     labelText: 'New password',
@@ -306,6 +308,10 @@ class _EditAccountScreenState extends State<EditAccountScreen>
                   ),
                   validator: (v) => (v == null || v.isEmpty) ? 'Enter or generate a password' : null,
                 ),
+                if (_password.text.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  PasswordStrengthBar(password: _password.text),
+                ],
                 const SizedBox(height: 12),
                 Text('Length: ${_length.round()} characters'),
                 Slider(
@@ -350,6 +356,41 @@ class _EditAccountScreenState extends State<EditAccountScreen>
           ),
         ),
       ),
+    );
+  }
+}
+
+/// A bar and a word for how hard [password] is to guess.
+class PasswordStrengthBar extends StatelessWidget {
+  final String password;
+
+  const PasswordStrengthBar({super.key, required this.password});
+
+  @override
+  Widget build(BuildContext context) {
+    final strength = PasswordStrength.of(password);
+    final kind = switch (strength.level) {
+      PasswordStrengthLevel.weak => StatusKind.error,
+      PasswordStrengthLevel.fair => StatusKind.warning,
+      PasswordStrengthLevel.strong || PasswordStrengthLevel.veryStrong => StatusKind.success,
+    };
+    final color = StatusColors.of(context, kind).accent;
+    return Row(
+      children: [
+        Expanded(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: strength.fraction,
+              minHeight: 6,
+              color: color,
+              backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text('Strength: ${strength.label}', style: TextStyle(fontSize: 12, color: color)),
+      ],
     );
   }
 }
