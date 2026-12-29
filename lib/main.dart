@@ -25,7 +25,7 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Safeguard Mobile Client',
+      title: 'Offline Safe',
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
         useMaterial3: true,
@@ -267,7 +267,7 @@ class _AppNavigatorState extends State<AppNavigator> {
     // Show main navigation
     return Scaffold(
       appBar: AppBar(
-        title: Text(_screenTitles[_currentScreenIndex] ?? 'Safeguard Mobile Client'),
+        title: Text(_screenTitles[_currentScreenIndex] ?? 'Offline Safe'),
         elevation: 0,
         actions: [
           PopupMenuButton<String>(
