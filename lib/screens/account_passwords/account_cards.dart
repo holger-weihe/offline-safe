@@ -1,128 +1,7 @@
 part of '../account_passwords_screen.dart';
 
-/// Account cards, the account list, the tree view and the account details dialog.
+/// Entry rows, the account list, the tree view and the actions on entries.
 extension _VaultCards on _AccountPasswordsScreenState {
-  void _showAccountDetailsDialog(Map<String, dynamic> account) {
-    // The entry shown; replaced with the reloaded entry after an edit.
-    var shown = account;
-    bool localShowPassword = false;
-    String? copiedNotification; // Track copy notification
-    
-    showDialog(
-      context: context,
-      barrierDismissible: true,
-      builder: (BuildContext context) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setDialogState) {
-            return Dialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              child: Container(
-                constraints: const BoxConstraints(maxWidth: 600, maxHeight: 800),
-                child: Column(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.shade50,
-                        borderRadius: const BorderRadius.only(
-                          topLeft: Radius.circular(12),
-                          topRight: Radius.circular(12),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Expanded(
-                            child: Text(
-                              shown['Name'] ?? shown['AccountName'] ?? 'Account Details',
-                              style: const TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.blue,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.close),
-                            onPressed: () => Navigator.pop(context),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: Stack(
-                        children: [
-                          SingleChildScrollView(
-                            padding: const EdgeInsets.all(16),
-                            child: _buildAccountCard(
-                              shown,
-                              'dialog_account_${shown['Id']}',
-                              initiallyExpanded: true,
-                              passwordVisible: localShowPassword,
-                              onDeleted: () => Navigator.pop(context),
-                              onEdited: () {
-                                if (!context.mounted) return;
-                                final id = shown['Id']?.toString();
-                                setDialogState(() => shown = _accountsById[id] ?? shown);
-                              },
-                              onPasswordVisibleChanged: (show) {
-                                setDialogState(() {
-                                  localShowPassword = show;
-                                });
-                              },
-                              onCopied: (String field) {
-                                // Show copy notification
-                                setDialogState(() {
-                                  copiedNotification = field;
-                                });
-                                // Hide after 2 seconds
-                                Future.delayed(const Duration(seconds: 2), () {
-                                  setDialogState(() {
-                                    copiedNotification = null;
-                                  });
-                                });
-                              },
-                            ),
-                          ),
-                          // Copy notification overlay
-                          if (copiedNotification != null)
-                            Positioned(
-                              bottom: 16,
-                              left: 16,
-                              right: 16,
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                                decoration: BoxDecoration(
-                                  color: Colors.grey.shade800,
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(Icons.check_circle, color: Colors.white, size: 20),
-                                    const SizedBox(width: 12),
-                                    Text(
-                                      'Copied to clipboard',
-                                      style: const TextStyle(color: Colors.white, fontSize: 14),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
-
   Widget _buildAccountListSection() {
     final accounts = _getFlatAccountList();
     
@@ -212,7 +91,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
                     overflow: TextOverflow.ellipsis,
                   ),
                   trailing: const Icon(Icons.chevron_right, size: 18),
-                  onTap: () => _showAccountDetailsDialog(account),
+                  onTap: () => _openAccount(account),
                   contentPadding: const EdgeInsets.symmetric(horizontal: 8),
                 );
               },
@@ -222,417 +101,67 @@ extension _VaultCards on _AccountPasswordsScreenState {
     );
   }
 
-  /// One account's card, used in the tree view, the account list and the
-  /// account details dialog.
-  ///
-  /// By default the card expands when it matched the search, and password
-  /// visibility is kept per account for the whole screen. The details dialog
-  /// passes [initiallyExpanded], its own [passwordVisible] state with
-  /// [onPasswordVisibleChanged], [onCopied] to show its copy notice, and
-  /// [onDeleted] and [onEdited] to react once the entry was deleted or saved.
-  Widget _buildAccountCard(
-    Map<String, dynamic> account,
-    String accountKey, {
-    bool? initiallyExpanded,
-    bool? passwordVisible,
-    ValueChanged<bool>? onPasswordVisibleChanged,
-    ValueChanged<String>? onCopied,
-    VoidCallback? onDeleted,
-    VoidCallback? onEdited,
-  }) {
-    appLog('[ACCOUNT_CARD] Rendering account card with data: ${account.keys.toList()}');
-    appLog('[ACCOUNT_CARD] Full account object: $account');
-    
-    final name = account['Name'] ?? 'Unknown';
-    final accountName = account['AccountName'] ?? 'Unknown Account';
-    final url = account['Url'] ?? account['URL'] ?? '';
-    final notes = account['Notes'] ?? '';
-    final hasPassword = account['HasPassword'] ?? false;
-    final accountId = account['Id']?.toString() ?? '';
-    
-    // Extract date information
-    var createdDateStr = account['CreatedDate'] as String?;
-    var expirationDateStr = account['ExpirationDate'] as String?;
-    
-    appLog('[ACCOUNT_CARD] Initial date extraction: createdDateStr=$createdDateStr, expirationDateStr=$expirationDateStr');
-    
-    // If dates are missing, try to look them up from _accountsById (works for both online and offline)
-    if ((createdDateStr == null || expirationDateStr == null) && accountId.isNotEmpty) {
-      appLog('[ACCOUNT_CARD] Dates missing, looking up in _accountsById for accountId=$accountId');
-      if (_accountsById.containsKey(accountId)) {
-        final cachedAccountData = _accountsById[accountId];
-        if (cachedAccountData != null) {
-          if (createdDateStr == null) {
-            createdDateStr = cachedAccountData['CreatedDate'] as String?;
-            appLog('[ACCOUNT_CARD] Found CreatedDate from _accountsById: $createdDateStr');
-          }
-          if (expirationDateStr == null) {
-            expirationDateStr = cachedAccountData['ExpirationDate'] as String?;
-            appLog('[ACCOUNT_CARD] Found ExpirationDate from _accountsById: $expirationDateStr');
-          }
-        }
-      }
-      
-      // Additional fallback: search in _accountsData if dates still missing (for online tree view accounts)
-      if ((createdDateStr == null || expirationDateStr == null) && _accountsData != null) {
-        appLog('[ACCOUNT_CARD] Dates still missing, searching in _accountsData for accountId=$accountId');
-        try {
-          final accountFromApi = _accountsData!.accounts
-              .cast<Map<String, dynamic>>()
-              .firstWhere(
-                (acc) {
-                  final accId = acc['Id']?.toString() ?? acc['id']?.toString();
-                  return accId == accountId;
-                },
-                orElse: () => <String, dynamic>{},
-              );
-          
-          if (accountFromApi.isNotEmpty) {
-            if (createdDateStr == null) {
-              createdDateStr = accountFromApi['CreatedDate'] as String?;
-              appLog('[ACCOUNT_CARD] Found CreatedDate from _accountsData: $createdDateStr');
-            }
-            if (expirationDateStr == null) {
-              expirationDateStr = accountFromApi['ExpirationDate'] as String?;
-              appLog('[ACCOUNT_CARD] Found ExpirationDate from _accountsData: $expirationDateStr');
-            }
-          }
-        } catch (e) {
-          appLog('[ACCOUNT_CARD] Error searching _accountsData: $e');
-        }
-      }
-    }
-    
-    // Fallback: check for dates in nested accountData field (from offline tree nodes)
-    if ((createdDateStr == null || expirationDateStr == null) && account.containsKey('accountData')) {
-      final accountData = account['accountData'];
-      if (accountData is Map<String, dynamic>) {
-        if (createdDateStr == null) {
-          createdDateStr = accountData['CreatedDate'] as String?;
-          if (createdDateStr != null) appLog('[ACCOUNT_CARD] Found CreatedDate from nested accountData: $createdDateStr');
-        }
-        if (expirationDateStr == null) {
-          expirationDateStr = accountData['ExpirationDate'] as String?;
-          if (expirationDateStr != null) appLog('[ACCOUNT_CARD] Found ExpirationDate from nested accountData: $expirationDateStr');
-        }
-      }
-    }
-    
-    final createdDate = createdDateStr != null ? DateTime.tryParse(createdDateStr) : null;
-    final expirationDate = expirationDateStr != null ? DateTime.tryParse(expirationDateStr) : null;
-    final isAccountExpired = expirationDate != null && DateTime.now().isAfter(expirationDate);
-    
-    appLog('[ACCOUNT_CARD] Expiration check: accountId="$accountId", expirationDateStr="$expirationDateStr", expirationDate=$expirationDate, isAccountExpired=$isAccountExpired, now=${DateTime.now()}, expiredCheck=${expirationDate != null ? (DateTime.now().isAfter(expirationDate) ? "YES-EXPIRED" : "NO-NOT-YET") : "NO-DATE"}');
-    
-    appLog('[ACCOUNT_CARD] Extracted: name=$name, accountName=$accountName, url="$url", notes="$notes", hasPassword=$hasPassword, accountId="$accountId"');
-    appLog('[ACCOUNT_CARD] Dates: created=$createdDate, expiration=$expirationDate, isExpired=$isAccountExpired');
-    appLog('[ACCOUNT_CARD] _passwordCache keys available: ${_passwordCache.keys.toList()}');
-    appLog('[ACCOUNT_CARD] Looking for accountId="$accountId" in cache: ${_passwordCache.containsKey(accountId)}');
-    if (_passwordCache.containsKey(accountId)) {
-      appLog('[ACCOUNT_CARD] Found in cache: ${_redactCacheEntry(_passwordCache[accountId])}');
-    }
-
-    // If this account has a password and we need to load it, do it now
-    if (hasPassword && !_passwordCache.containsKey(accountId)) {
-      appLog('[ACCOUNT_CARD] Attempting to fetch password for accountId="$accountId"');
-      _fetchPasswordIfNeeded(account);
-    } else if (!hasPassword) {
-      appLog('[ACCOUNT_CARD] Account has no password (hasPassword=$hasPassword)');
-    } else if (_passwordCache.containsKey(accountId)) {
-      appLog('[ACCOUNT_CARD] Password already cached for accountId="$accountId"');
-    }
-
-    final passwordData = _passwordCache[accountId] ?? {};
-    final passwordRaw = passwordData['Password'] ?? passwordData['password'] ?? '';
-    
-    // Expiry is shown from the account's ExpirationDate, not encoded in the password
-    final String password = passwordRaw;
-    
-    // 'account_expired' status marks an expired account with no usable password
-    final isAccountExpiredStatus = passwordData['status'] == 'account_expired';
-    final isPasswordExpired = isAccountExpiredStatus;
-    
-    final isLoading =
-        passwordData['status'] == 'loading' ||
-        (hasPassword && password.isEmpty && 
-         !passwordData.containsKey('error') &&
-         passwordData['status'] != 'offline' &&
-         !isPasswordExpired);
-    final showPassword = passwordVisible ?? (_passwordVisibility[accountId] ?? false);
-
-    appLog('[ACCOUNT_CARD] Password status: isLoading=$isLoading, hasPassword=$hasPassword, password.isEmpty=${password.isEmpty}, passwordData.keys=${passwordData.keys.toList()}, isPasswordExpired=$isPasswordExpired');
-
+  /// One entry in the tree view: its name and a lock (or, once expired, a
+  /// warning) icon. Tapping it opens the entry's details page.
+  Widget _buildAccountTile(Map<String, dynamic> account) {
+    final name = (account['Name'] ?? account['AccountName'] ?? 'Unknown').toString();
+    final (_, expirationDate) = _entryDates(account);
+    final isExpired = expirationDate != null && DateTime.now().isAfter(expirationDate);
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 0, vertical: 4),
+      margin: const EdgeInsets.symmetric(vertical: 4),
       decoration: BoxDecoration(
         border: Border.all(color: Colors.grey.shade300),
         borderRadius: BorderRadius.circular(8),
         color: Colors.white,
       ),
-      child: ExpansionTile(
-        key: ValueKey('$accountKey:${_searchQuery.hashCode}'),
-        initiallyExpanded: initiallyExpanded ?? (account['_searchMatched'] ?? false),
-        title: Row(
-          mainAxisSize: MainAxisSize.max,
-          children: [
-            if (isAccountExpired)
-              Tooltip(
+      child: ListTile(
+        leading: isExpired
+            ? Tooltip(
                 message: 'Account expired on ${formatDateTime(expirationDate)}',
                 child: Icon(Icons.warning, size: 18, color: Colors.red.shade700),
               )
-            else
-              Icon(Icons.lock, size: 18, color: Colors.blue.shade700),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                name,
-                style: const TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 14,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ],
+            : Icon(Icons.lock, size: 18, color: Colors.blue.shade700),
+        title: Text(
+          name,
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Entry Details Section. A Wrap, so that on narrow (nested)
-                // cards the buttons move below the label instead of
-                // squeezing it onto several lines.
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(
-                      'Entry Details',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.grey.shade700,
-                      ),
-                    ),
-                    // Edits go straight to Safeguard, so only online.
-                    if (!_isOfflineMode && _canEditAccount(account))
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                      TextButton.icon(
-                        onPressed: () => _editAccount(account, onEdited: onEdited),
-                        icon: const Icon(Icons.edit, size: 18),
-                        label: const Text('Edit'),
-                      ),
-                      IconButton(
-                        tooltip: 'Share entry',
-                        onPressed: () => _shareAccount(account),
-                        icon: const Icon(Icons.share_outlined),
-                      ),
-                      if (_moveTargets(account).isNotEmpty)
-                        IconButton(
-                          tooltip: 'Move to folder',
-                          onPressed: () => _moveAccount(account),
-                          icon: const Icon(Icons.drive_file_move_outlined),
-                        ),
-                      IconButton(
-                        tooltip: 'Delete entry',
-                        onPressed: () => _deleteAccount(account, onDeleted: onDeleted),
-                        icon: Icon(Icons.delete_outline, color: Colors.red.shade700),
-                      ),
-                        ],
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                _buildDetailRow('Account Name', accountName, onCopied: onCopied),
-                const SizedBox(height: 8),
-                if (url.isNotEmpty)
-                  _buildDetailRow('URL', url, onCopied: onCopied)
-                else
-                  _buildDetailRow('URL', '(Not set)', onCopied: onCopied),
-                const SizedBox(height: 8),
-                if (notes.isNotEmpty)
-                  _buildDetailRow('Notes', notes, onCopied: onCopied)
-                else
-                  _buildDetailRow('Notes', '(Not set)', onCopied: onCopied),
-                const SizedBox(height: 8),
-                if (createdDate != null)
-                  _buildDetailRow('Created', formatDateTime(createdDate), onCopied: onCopied)
-                else
-                  _buildDetailRow('Created', '(Not available)', onCopied: onCopied),
-                const SizedBox(height: 8),
-                if (expirationDate != null)
-                  _buildDetailRow(
-                    'Expiration',
-                    formatDateTime(expirationDate),
-                    isWarning: isAccountExpired,
-                    onCopied: onCopied,
-                  )
-                else
-                  _buildDetailRow('Expiration', '(No expiration)', onCopied: onCopied),
-                if (hasPassword)
-                  const SizedBox(height: 16)
-                else
-                  const SizedBox(height: 0),
-                if (hasPassword) ...[
-                  if (isLoading)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(
-                                Colors.blue.shade700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Loading password...',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey.shade500,
-                              fontStyle: FontStyle.italic,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  else if (password.isNotEmpty) ...[
-                    Row(
-                      children: [
-                        IconButton(
-                          icon: Icon(
-                            showPassword
-                                ? Icons.visibility_off
-                                : Icons.visibility,
-                            size: 18,
-                            color: Colors.blue.shade700,
-                          ),
-                          onPressed: () => onPasswordVisibleChanged != null
-                              ? onPasswordVisibleChanged(!showPassword)
-                              : _togglePasswordVisibility(accountId),
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(),
-                        ),
-                        const SizedBox(width: 4),
-                        IconButton(
-                          icon: Icon(Icons.content_copy, size: 16, color: Colors.grey.shade600),
-                          onPressed: () {
-                            _copyToClipboard(password);
-                            onCopied?.call('Password');
-                          },
-                          padding: const EdgeInsets.all(0),
-                          constraints: const BoxConstraints(),
-                          tooltip: 'Copy to clipboard',
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Password',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.grey.shade600,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade50,
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: Colors.grey.shade200),
-                      ),
-                      child: showPassword
-                          ? RichText(
-                              text: TextSpan(
-                                children: buildColoredPasswordSpans(password),
-                              ),
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                            )
-                          : Text(
-                              maskPassword(password),
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontFamily: 'monospace',
-                              ),
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                    ),
-                    const SizedBox(height: 12),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.blue.shade50,
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: Colors.blue.shade100),
-                      ),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 4,
-                        children: [
-                          buildColorLegendItem('Numbers', Colors.orange),
-                          buildColorLegendItem('Special', Colors.blue),
-                          buildColorLegendItem('Upper', Colors.black),
-                          buildColorLegendItem('Lower', Colors.red),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                  ] else if (passwordData.containsKey('error')) ...[
-                    Text(
-                      'Error loading password: ${passwordData['error']}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.red.shade600,
-                      ),
-                    ),
-                  ] else if (passwordData['status'] == 'offline') ...[
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.orange.shade50,
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: Colors.orange.shade200),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.cloud_off, size: 18, color: Colors.orange.shade700),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Password not cached. Go online to view password.',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.orange.shade700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ],
-            ),
-          ),
-        ],
+        trailing: const Icon(Icons.chevron_right, size: 18),
+        onTap: () => _openAccount(account),
       ),
+    );
+  }
+
+  /// When the entry [account] was created and when it expires. Tree nodes
+  /// do not always carry the dates, so they are looked up in the loaded
+  /// entries, the online data and a node's nested `accountData` in turn.
+  (DateTime?, DateTime?) _entryDates(Map<String, dynamic> account) {
+    final id = account['Id']?.toString() ?? '';
+    final sources = <Map<String, dynamic>?>[
+      account,
+      if (id.isNotEmpty) _accountsById[id],
+      if (id.isNotEmpty)
+        _accountsData?.accounts
+            .cast<Map<String, dynamic>>()
+            .firstWhereOrNull((a) => (a['Id'] ?? a['id'])?.toString() == id),
+      if (account['accountData'] is Map<String, dynamic>) account['accountData'] as Map<String, dynamic>,
+    ];
+    DateTime? find(String key) {
+      for (final source in sources) {
+        final value = source?[key];
+        if (value is String) return DateTime.tryParse(value);
+      }
+      return null;
+    }
+
+    return (find('CreatedDate'), find('ExpirationDate'));
+  }
+
+  /// Opens the details page of the entry [account].
+  void _openAccount(Map<String, dynamic> account) {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => _AccountDetailsPage(vault: this, account: account)),
     );
   }
 
@@ -676,7 +205,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
           constraints: const BoxConstraints(maxWidth: 600),
           child: Padding(
             padding: EdgeInsets.only(left: depth * 8.0),
-            child: _buildAccountCard(displayNode, 'tree_account_$nodeKey'),
+            child: _buildAccountTile(displayNode),
           ),
         );
       } else {
@@ -745,7 +274,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
           constraints: const BoxConstraints(maxWidth: 600),
           child: Padding(
             padding: EdgeInsets.only(left: depth * 8.0),
-            child: _buildAccountCard(displayNode, 'tree_account_$nodeKey'),
+            child: _buildAccountTile(displayNode),
           ),
         );
       }
@@ -878,7 +407,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
 
   /// Opens the edit screen and writes the changes to Safeguard. Afterwards
   /// the vault is reloaded so the offline cache matches Safeguard again.
-  /// [onEdited] runs after that reload; the details dialog uses it to show
+  /// [onEdited] runs after that reload; the details page uses it to show
   /// the saved values.
   Future<void> _editAccount(Map<String, dynamic> account, {VoidCallback? onEdited}) async {
     final id = account['Id']?.toString() ?? '';
@@ -1024,7 +553,7 @@ extension _VaultCards on _AccountPasswordsScreenState {
 
   /// Asks for confirmation, then deletes the entry in Safeguard and from the
   /// offline cache. [onDeleted] runs as soon as
-  /// Safeguard has deleted it, before the vault reloads; the details dialog
+  /// Safeguard has deleted it, before the vault reloads; the details page
   /// uses it to close itself.
   Future<void> _deleteAccount(Map<String, dynamic> account, {VoidCallback? onDeleted}) async {
     final id = account['Id']?.toString() ?? '';
@@ -1370,64 +899,6 @@ extension _VaultCards on _AccountPasswordsScreenState {
       return loginErrorMessage(e);
     }
   }
-
-  Widget _buildDetailRow(String label, String value, {Function(String)? onCopied, bool isWarning = false}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            IconButton(
-              icon: Icon(Icons.content_copy, size: 16, color: Colors.grey.shade600),
-              onPressed: () {
-                _copyToClipboard(value);
-                onCopied?.call(label);
-              },
-              padding: const EdgeInsets.all(0),
-              constraints: const BoxConstraints(),
-              tooltip: 'Copy to clipboard',
-            ),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: isWarning ? Colors.red.shade700 : Colors.grey.shade600,
-              ),
-            ),
-            if (isWarning) ...[
-              const SizedBox(width: 4),
-              Icon(
-                Icons.warning,
-                size: 14,
-                color: Colors.red.shade700,
-              ),
-            ],
-          ],
-        ),
-        const SizedBox(height: 4),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: isWarning ? Colors.red.shade50 : Colors.grey.shade50,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: isWarning ? Colors.red.shade200 : Colors.grey.shade200),
-          ),
-          child: Text(
-            value,
-            style: TextStyle(
-              fontSize: 13,
-              fontFamily: 'monospace',
-              color: isWarning ? Colors.red.shade700 : Colors.black,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
 }
 
 /// Asks for a folder name, for a new folder or a renamed one. With

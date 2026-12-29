@@ -25,6 +25,7 @@ part 'account_passwords/offline.dart';
 part 'account_passwords/account_data.dart';
 part 'account_passwords/password_fetch.dart';
 part 'account_passwords/account_cards.dart';
+part 'account_passwords/account_details.dart';
 
 /// Describe a password-cache entry for debug logs without exposing secrets.
 String _redactCacheEntry(Map<String, dynamic>? entry) {
@@ -79,8 +80,6 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   final Map<String, bool> _expandedNodes = {};
   final Map<String, Map<String, dynamic>> _passwordCache = {};
 
-  final Map<String, bool> _passwordVisibility =
-      {}; // Track which passwords are shown
   final Map<String, Map<String, dynamic>> _accountsById =
       {}; // Accounts keyed by ID for fast lookup
   late TextEditingController _searchController;
@@ -109,6 +108,17 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   /// [setState] for the part files (account_passwords/), whose extension
   /// methods may not call the protected [setState] directly.
   void _setState(VoidCallback fn) => setState(fn);
+
+  /// Changes on every [setState], so an open entry details page
+  /// (account_passwords/account_details.dart), which is a route of its own,
+  /// rebuilds when a password arrives or the vault reloads.
+  final ValueNotifier<int> _vaultChanged = ValueNotifier(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _vaultChanged.value++;
+  }
 
   @override
   void initState() {
@@ -161,7 +171,6 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
       _folders.clear();
       _accountsById.clear();
       _passwordCache.clear();
-      _passwordVisibility.clear();
       _expandedNodes.clear();
       _flatAccountList.clear();
       _searchController.clear();
@@ -181,6 +190,7 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   void dispose() {
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
+    _vaultChanged.dispose();
     super.dispose();
   }
 
@@ -211,13 +221,6 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
         _loadAccountData();
       }
     }
-  }
-
-  void _togglePasswordVisibility(String accountId) {
-    setState(() {
-      _passwordVisibility[accountId] =
-          !(_passwordVisibility[accountId] ?? false);
-    });
   }
 
   void _copyToClipboard(String value) {
