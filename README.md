@@ -14,7 +14,7 @@ This repository contains a cross-platform Flutter app that helps users manage ac
 
 Key features:
 - Secure account authentication and session handling
-- Password vault and account management screens
+- Password vault and user management screens
 - Local encrypted storage using `flutter_secure_storage` and `sqflite`
 - Biometric login support via `local_auth`
 - Client certificate login and server certificate pinning
@@ -126,10 +126,9 @@ Main dependencies used by the app:
 
 ## Screenshots
 
-| Screenshot | Screenshot |
-| --- | --- |
-| <div align="center"><img src="assets/APITest.png" width="180" alt="APITest.png" /><br/>APITest.png</div> | <div align="center"><img src="assets/AccountDetails.png" width="180" alt="AccountDetails.png" /><br/>AccountDetails.png</div> |
-| <div align="center"><img src="assets/AccountManagement.png" width="180" alt="AccountManagement.png" /><br/>AccountManagement.png</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="CertificateSetup.png" /><br/>CertificateSetup.png</div> |
-| <div align="center"><img src="assets/CreateAccount.png" width="180" alt="CreateAccount.png" /><br/>CreateAccount.png</div> | <div align="center"><img src="assets/LoginScreen.png" width="180" alt="LoginScreen.png" /><br/>LoginScreen.png</div> |
-| <div align="center"><img src="assets/OfflineListView.png" width="180" alt="OfflineListView.png" /><br/>OfflineListView.png</div> | <div align="center"><img src="assets/OnlineTreeView.png" width="180" alt="OnlineTreeView.png" /><br/>OnlineTreeView.png</div> |
-| <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="PasswordSetup.png" /><br/>PasswordSetup.png</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="SafeguardSetup.png" /><br/>SafeguardSetup.png</div> |
+| | | |
+| --- | --- | --- |
+| <div align="center"><img src="assets/LoginScreen.png" width="180" alt="Login" /><br/>Login</div> | <div align="center"><img src="assets/CreateUser.png" width="180" alt="Create user" /><br/>Create user</div> | <div align="center"><img src="assets/OnlineTreeView.png" width="180" alt="Vault, tree view (online)" /><br/>Vault, tree view (online)</div> |
+| <div align="center"><img src="assets/OfflineListView.png" width="180" alt="Vault, list view (offline)" /><br/>Vault, list view (offline)</div> | <div align="center"><img src="assets/AccountDetails.png" width="180" alt="Entry details" /><br/>Entry details</div> | <div align="center"><img src="assets/EditEntry.png" width="180" alt="Edit entry with password generator" /><br/>Edit entry with password generator</div> |
+| <div align="center"><img src="assets/ShareEntry.png" width="180" alt="Share entry" /><br/>Share entry</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="Safeguard Setup" /><br/>Safeguard Setup</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="Certificate login setup" /><br/>Certificate login setup</div> |
+| <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="Password login setup" /><br/>Password login setup</div> | <div align="center"><img src="assets/BrowserLoginSetup.png" width="180" alt="Browser login setup" /><br/>Browser login setup</div> | <div align="center"><img src="assets/AccountManagement.png" width="180" alt="User management" /><br/>User management</div> |

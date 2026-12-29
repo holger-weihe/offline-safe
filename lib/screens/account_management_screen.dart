@@ -420,7 +420,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Account Management'),
+        title: const Text('User Management'),
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),

@@ -327,7 +327,7 @@ class _AppNavigatorState extends State<AppNavigator> {
                     children: [
                       Icon(Icons.person, size: 20),
                       SizedBox(width: 12),
-                      Text('Account Management'),
+                      Text('User Management'),
                     ],
                   ),
                 ),
@@ -344,7 +344,7 @@ class _AppNavigatorState extends State<AppNavigator> {
               ];
             },
           ),
-          // Avatar display - clickable to navigate to account management
+          // Avatar display - clickable to navigate to user management
           if (_currentUser != null)
             Padding(
               padding: const EdgeInsets.all(8.0),
