@@ -14,12 +14,24 @@ This repository contains a cross-platform Flutter app that helps users manage ac
 
 Key features:
 - Secure account authentication and session handling
+- A Vaults start screen with local vaults kept on the device and one or more Safeguard vaults
 - Password vault and user management screens
 - Local encrypted storage using `flutter_secure_storage` and `sqflite`
 - Biometric login support via `local_auth`
 - Client certificate login and server certificate pinning
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
 - Support for Android, iOS, macOS, Windows, and Linux
+
+## Vaults
+
+After login, the app opens the **Vaults** screen. It starts empty; tap **Add vault** to create one:
+
+- **Local vault**: a vault kept only on this device. Its entries (name, account name, URL, password and notes, with the password generator) are encrypted with the logged-in user's key. Local vaults are not synced or backed up, and are lost when the app is uninstalled.
+- **Safeguard vault**: turn on **Safeguard vault** to connect to a Safeguard appliance. The app then opens Safeguard Setup for it, and tapping the vault opens its Password Vault. You can add several Safeguard vaults, for example for different appliances or users. Each keeps its own setup, certificates and offline cache.
+
+Only one Safeguard vault is connected at a time. Opening a different one logs out of the current appliance and asks for a login again, so no session is kept for an appliance you are not using.
+
+Use the pencil next to a vault to rename or delete it. For a Safeguard vault, the same dialog has a **Safeguard Setup** button. Deleting a Safeguard vault removes its setup, certificates and offline cache from the device, not anything on the appliance. If you used an earlier version of the app, your existing Safeguard setup appears as a Safeguard vault named "Safeguard".
 
 ## Logging in to Safeguard
 
@@ -129,6 +141,7 @@ Main dependencies used by the app:
 | | | |
 | --- | --- | --- |
 | <div align="center"><img src="assets/LoginScreen.png" width="180" alt="Login" /><br/>Login</div> | <div align="center"><img src="assets/CreateUser.png" width="180" alt="Create user" /><br/>Create user</div> | <div align="center"><img src="assets/OnlineTreeView.png" width="180" alt="Vault, tree view (online)" /><br/>Vault, tree view (online)</div> |
+| <div align="center"><img src="assets/Vaults.png" width="180" alt="Vaults" /><br/>Vaults</div> | <div align="center"><img src="assets/AddVault.png" width="180" alt="Add vault" /><br/>Add vault</div> | <div align="center"><img src="assets/LocalVault.png" width="180" alt="Local vault" /><br/>Local vault</div> |
 | <div align="center"><img src="assets/OfflineListView.png" width="180" alt="Vault, list view (offline)" /><br/>Vault, list view (offline)</div> | <div align="center"><img src="assets/AccountDetails.png" width="180" alt="Entry details" /><br/>Entry details</div> | <div align="center"><img src="assets/EditEntry.png" width="180" alt="Edit entry with password generator" /><br/>Edit entry with password generator</div> |
 | <div align="center"><img src="assets/ShareEntry.png" width="180" alt="Share entry" /><br/>Share entry</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="Safeguard Setup" /><br/>Safeguard Setup</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="Certificate login setup" /><br/>Certificate login setup</div> |
 | <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="Password login setup" /><br/>Password login setup</div> | <div align="center"><img src="assets/BrowserLoginSetup.png" width="180" alt="Browser login setup" /><br/>Browser login setup</div> | <div align="center"><img src="assets/AccountManagement.png" width="180" alt="User management" /><br/>User management</div> |

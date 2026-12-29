@@ -200,13 +200,6 @@ class _VaultsScreenState extends State<VaultsScreen> {
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
               children: [
-                Padding(
-                  padding: const EdgeInsets.only(left: 4, bottom: 8),
-                  child: Text(
-                    'Vaults (${_vaults.length})',
-                    style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                  ),
-                ),
                 if (_error != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
