@@ -1,6 +1,8 @@
-# Mobile Password Client for Safeguard 
+# Offline Safe
 
-A Flutter application for secure account and password management with One Identity Safeguard for Privileged Passwords integration.
+<img src="assets/images/PocketSafe.png" width="96" alt="Offline Safe logo" />
+
+Offline Safe is a Flutter application for secure account and password management with One Identity Safeguard for Privileged Passwords integration.
 
 ## Disclaimer
 
