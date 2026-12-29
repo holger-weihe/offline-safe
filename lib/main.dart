@@ -11,6 +11,8 @@ import 'services/avatar_service.dart';
 import 'screens/authentication_screen.dart';
 import 'screens/account_management_screen.dart';
 import 'screens/setup_screen.dart';
+import 'screens/vaults_screen.dart';
+import 'services/local_vault_store.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
 import 'screens/account_passwords_screen.dart';
@@ -60,13 +62,21 @@ class _AppNavigatorState extends State<AppNavigator> {
   String? _loginUsername;
   bool _isInitialized = false;
   bool _safeguardServiceReady = false; // Track if SafeguardService is initialized
-  int _currentScreenIndex = 1; // Start at Password Vault (AccountPasswordsScreen)
+  /// Screens in the IndexedStack: 0 Safeguard Setup, 1 Password Vault, 2 Vaults.
+  static const int _setupIndex = 0;
+  static const int _passwordVaultIndex = 1;
+  static const int _vaultsIndex = 2;
+  int _currentScreenIndex = _vaultsIndex; // Start at the Vaults list
+  /// Set when "Safeguard" was tapped before Safeguard was set up: the first
+  /// successful Setup save then opens the Password Vault.
+  bool _openVaultAfterSetup = false;
   final GlobalKey<State<AccountPasswordsScreen>> _accountPasswordsKey = GlobalKey();
   String? _avatarBase64;
 
   final Map<int, String> _screenTitles = {
-    0: 'Safeguard Setup',
-    1: 'Password Vault',
+    _setupIndex: 'Safeguard Setup',
+    _passwordVaultIndex: 'Password Vault',
+    _vaultsIndex: 'Vaults',
   };
 
   @override
@@ -107,7 +117,8 @@ class _AppNavigatorState extends State<AppNavigator> {
   Future<void> _onLoginSuccess(User user) async {
     setState(() {
       _currentUser = user;
-      _currentScreenIndex = 1; // Navigate to AccountPasswordsScreen
+      _currentScreenIndex = _vaultsIndex; // The Vaults list comes first
+      _openVaultAfterSetup = false;
     });
     await _setupUserServices();
   }
@@ -188,7 +199,10 @@ class _AppNavigatorState extends State<AppNavigator> {
     }
 
     // Clear authentication tokens to prevent cross-contamination with next user
-    _safeguardService.logout();
+    if (_safeguardServiceReady) {
+      _safeguardService.logout();
+    }
+    _safeguardServiceReady = false; // The next user gets their own service
     appLog('[MAIN] Authentication tokens cleared for user: ${_currentUser?.username}');
   
     // CRITICAL: Clear the stored session token so it's not restored for next user
@@ -198,7 +212,8 @@ class _AppNavigatorState extends State<AppNavigator> {
 
     setState(() {
       _currentUser = null;
-      _currentScreenIndex = 1; // Return to Password Vault on next login
+      _currentScreenIndex = _vaultsIndex; // Start at the Vaults list on next login
+      _openVaultAfterSetup = false;
     });
     _configManager.clearCurrentConfig();
   }
@@ -245,39 +260,42 @@ class _AppNavigatorState extends State<AppNavigator> {
       );
     }
 
-    // Show main app screens
-    if (!_configManager.hasConfig) {
-      return SetupScreen(
-        configManager: _configManager,
-        onConfigSaved: () async {
-          // Config saved, reload services
-          await _setupUserServices();
-        },
-        onSessionToken: _onSessionToken,
-        currentUsername: _currentUser?.username,
-        onNavigateToScreen: (index) {
-          setState(() {
-            _currentScreenIndex = index;
-          });
-        },
-        onLogout: _handleLogout,
-      );
-    }
+    final hasSafeguard = _configManager.hasConfig;
+    // Without a Safeguard configuration the Password Vault cannot be shown.
+    final shownIndex = !hasSafeguard && _currentScreenIndex == _passwordVaultIndex
+        ? _setupIndex
+        : _currentScreenIndex;
 
-    // Show main navigation
-    return Scaffold(
+    // Back on Setup or the Password Vault returns to the Vaults list.
+    return PopScope(
+      canPop: shownIndex == _vaultsIndex,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && shownIndex != _vaultsIndex) {
+          _showVaults();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
-        title: Text(_screenTitles[_currentScreenIndex] ?? 'Offline Safe'),
+        title: Text(_screenTitles[shownIndex] ?? 'Offline Safe'),
         elevation: 0,
+        leading: shownIndex == _vaultsIndex
+            ? null
+            : IconButton(
+                tooltip: 'Vaults',
+                icon: const Icon(Icons.arrow_back),
+                onPressed: _showVaults,
+              ),
         actions: [
           PopupMenuButton<String>(
             icon: const Icon(Icons.menu),
             tooltip: 'Menu',
             onSelected: (String value) {
-              if (value == 'screen_0') {
-                setState(() => _currentScreenIndex = 0);
+              if (value == 'vaults') {
+                _showVaults();
+              } else if (value == 'screen_0') {
+                setState(() => _currentScreenIndex = _setupIndex);
               } else if (value == 'screen_1') {
-                setState(() => _currentScreenIndex = 1);
+                _openSafeguard();
               } else if (value == 'account_management') {
                 Navigator.of(context).push(
                   MaterialPageRoute(
@@ -300,6 +318,16 @@ class _AppNavigatorState extends State<AppNavigator> {
             },
             itemBuilder: (BuildContext context) {
               return <PopupMenuEntry<String>>[
+                const PopupMenuItem<String>(
+                  value: 'vaults',
+                  child: Row(
+                    children: [
+                      Icon(Icons.inventory_2, size: 20),
+                      SizedBox(width: 12),
+                      Text('Vaults'),
+                    ],
+                  ),
+                ),
                 const PopupMenuItem<String>(
                   value: 'screen_0',
                   child: Row(
@@ -382,13 +410,19 @@ class _AppNavigatorState extends State<AppNavigator> {
         ],
       ),
       body: IndexedStack(
-        index: _currentScreenIndex,
+        index: shownIndex,
         children: [
           SetupScreen(
             configManager: _configManager,
             onConfigSaved: () async {
               // Config saved, reload services
               await _setupUserServices();
+              if (_openVaultAfterSetup && _configManager.hasConfig && mounted) {
+                setState(() {
+                  _openVaultAfterSetup = false;
+                  _currentScreenIndex = _passwordVaultIndex;
+                });
+              }
             },
             onSessionToken: _onSessionToken,
             currentUsername: _currentUser?.username,
@@ -408,6 +442,9 @@ class _AppNavigatorState extends State<AppNavigator> {
             onLogout: _handleLogout,
             isStandalone: false,
           ),
+          if (!hasSafeguard)
+            const SizedBox.shrink()
+          else
           AccountPasswordsScreen(
             key: _accountPasswordsKey,
             configManager: _configManager,
@@ -434,8 +471,44 @@ class _AppNavigatorState extends State<AppNavigator> {
               return _safeguardServiceReady ? _safeguardService : null;
             },
           ),
+          VaultsScreen(
+            key: ValueKey('vaults-${_currentUser!.username}'),
+            store: LocalVaultStore(
+              databaseService: _databaseService,
+              encryptionService: _dataEncryptionService,
+              username: _currentUser!.username,
+            ),
+            safeguardAddress: hasSafeguard ? _configManager.config?.serverAddress : null,
+            onOpenSafeguard: _openSafeguard,
+            onEditSafeguard: () => setState(() {
+              _openVaultAfterSetup = false;
+              _currentScreenIndex = _setupIndex;
+            }),
+          ),
         ],
       ),
+      ),
     );
+  }
+
+  void _showVaults() {
+    setState(() {
+      _openVaultAfterSetup = false;
+      _currentScreenIndex = _vaultsIndex;
+    });
+  }
+
+  /// Opens the Password Vault, or Safeguard Setup when Safeguard is not set
+  /// up yet; the first save there then opens the Password Vault.
+  void _openSafeguard() {
+    setState(() {
+      if (_configManager.hasConfig) {
+        _openVaultAfterSetup = false;
+        _currentScreenIndex = _passwordVaultIndex;
+      } else {
+        _openVaultAfterSetup = true;
+        _currentScreenIndex = _setupIndex;
+      }
+    });
   }
 }

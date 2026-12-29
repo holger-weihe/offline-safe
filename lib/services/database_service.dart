@@ -9,12 +9,14 @@ import 'package:sgpwmobile/utils/app_log.dart';
 
 class DatabaseService {
   static const String _oldDbName = 'sgpwmobile.db';
-  static const int _dbVersion = 5;
+  static const int _dbVersion = 6;
 
   static const String usersTable = 'users';
   static const String accountTreeTable = 'account_tree';
   static const String cachedPasswordsTable = 'cached_passwords';
   static const String cachedAccountsTable = 'cached_accounts';
+  static const String localVaultsTable = 'local_vaults';
+  static const String localVaultEntriesTable = 'local_vault_entries';
 
   // Map to hold per-user database connections
   static final Map<String, Database> _databases = {};
@@ -363,10 +365,40 @@ class DatabaseService {
         'CREATE INDEX IF NOT EXISTS idx_cached_passwords_username ON $cachedPasswordsTable(username)');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS idx_cached_accounts_username ON $cachedAccountsTable(username)');
+
+    await _createLocalVaultTables(db);
+  }
+
+  /// Tables for vaults kept only on this device. An entry's fields are one
+  /// encrypted JSON object in `data`.
+  Future<void> _createLocalVaultTables(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $localVaultsTable (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $localVaultEntriesTable (
+        id TEXT PRIMARY KEY,
+        vault_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (vault_id) REFERENCES $localVaultsTable(id) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_local_vault_entries_vault ON $localVaultEntriesTable(vault_id)');
   }
 
   /// Upgrade database schema
   Future<void> _upgradeTables(Database db, int oldVersion, int newVersion) async {
+    if (oldVersion < 6) {
+      await _createLocalVaultTables(db);
+      appLog('Database migrated: Created local vault tables');
+    }
     if (oldVersion < 2) {
       // Add is_offline column to users table if it doesn't exist
       try {
