@@ -13,6 +13,9 @@ import 'screens/account_management_screen.dart';
 import 'screens/setup_screen.dart';
 import 'screens/vaults_screen.dart';
 import 'services/local_vault_store.dart';
+import 'services/vault_type_store.dart';
+import 'models/local_vault.dart';
+import 'utils/storage_scope.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
 import 'screens/account_passwords_screen.dart';
@@ -67,10 +70,18 @@ class _AppNavigatorState extends State<AppNavigator> {
   static const int _passwordVaultIndex = 1;
   static const int _vaultsIndex = 2;
   int _currentScreenIndex = _vaultsIndex; // Start at the Vaults list
-  /// Set when "Safeguard" was tapped before Safeguard was set up: the first
-  /// successful Setup save then opens the Password Vault.
+  /// Set when a Safeguard vault was opened or created before it was set up:
+  /// the first successful Setup save then opens its Password Vault.
   bool _openVaultAfterSetup = false;
-  final GlobalKey<State<AccountPasswordsScreen>> _accountPasswordsKey = GlobalKey();
+  GlobalKey<State<AccountPasswordsScreen>> _accountPasswordsKey = GlobalKey();
+
+  /// The Safeguard vault whose Setup and Password Vault are shown, and its
+  /// storage scope. Only one Safeguard appliance is connected at a time.
+  LocalVault? _activeVault;
+  String? _activeScope;
+
+  /// Bumped to make the Vaults list reload.
+  int _vaultsRefresh = 0;
   String? _avatarBase64;
 
   final Map<int, String> _screenTitles = {
@@ -120,20 +131,42 @@ class _AppNavigatorState extends State<AppNavigator> {
       _currentScreenIndex = _vaultsIndex; // The Vaults list comes first
       _openVaultAfterSetup = false;
     });
-    await _setupUserServices();
+    await _loadUserServices();
   }
 
-  Future<void> _setupUserServices() async {
+  Future<void> _loadUserServices() async {
     if (_currentUser == null) return;
-
-    // Load user's configuration
-    await _configManager.loadConfig(username: _currentUser!.username);
+    final username = _currentUser!.username;
 
     // Initialize avatar service and load avatar
     _avatarService = AvatarService();
     await _loadMainAvatar();
 
-    // Create SafeguardService with per-user parameters
+    // A Safeguard setup from before vaults were added becomes a Safeguard
+    // vault named "Safeguard".
+    try {
+      final hasSetup = await _configManager.storedServerAddress(username) != null;
+      await _vaultStore(username).adoptExistingSafeguardSetup(hasSetup: hasSetup);
+    } catch (e) {
+      appLog('[MAIN] Could not list the existing Safeguard setup as a vault: $e');
+    }
+    if (mounted) setState(() => _vaultsRefresh++);
+  }
+
+  LocalVaultStore _vaultStore(String username) => LocalVaultStore(
+        databaseService: _databaseService,
+        encryptionService: _dataEncryptionService,
+        username: username,
+      );
+
+  /// Loads the active Safeguard vault's configuration and creates its
+  /// SafeguardService. Called when a vault is opened and after its Setup
+  /// was saved.
+  Future<void> _reloadSafeguardService({String? forScope}) async {
+    final scope = forScope ?? _activeScope;
+    if (_currentUser == null || scope == null) return;
+
+    await _configManager.loadConfig(username: scope);
     final config = _configManager.config;
     if (config != null) {
       _safeguardService = SafeguardService(
@@ -142,7 +175,7 @@ class _AppNavigatorState extends State<AppNavigator> {
         certificateService: _certificateService,
         databaseService: _databaseService,
         dataEncryptionService: _dataEncryptionService,
-        username: _currentUser!.username,
+        username: scope,
       );
       
       // Restore the session token if it was set
@@ -160,8 +193,88 @@ class _AppNavigatorState extends State<AppNavigator> {
     
     // Rebuild UI after setup is complete
     if (mounted) {
-      setState(() {});
+      setState(() => _vaultsRefresh++);
     }
+  }
+
+  /// Ends the session with the connected Safeguard appliance: its tokens are
+  /// dropped, so the next vault asks for its own login.
+  void _endSafeguardSession() {
+    if (_safeguardServiceReady) {
+      _safeguardService.logout();
+    }
+    _safeguardServiceReady = false;
+    _currentSessionToken = null;
+  }
+
+  /// Makes [vault] the connected Safeguard vault. Switching to another
+  /// Safeguard vault logs out of the previous appliance first.
+  Future<void> _activateSafeguardVault(LocalVault vault) async {
+    final username = _currentUser!.username;
+    final scope = StorageScope.forSafeguardVault(username, vault.id);
+    if (scope == _activeScope) {
+      setState(() => _activeVault = vault); // The name may have changed
+      return;
+    }
+    appLog('[MAIN] Switching to Safeguard vault "${vault.name}"; logging out of the previous appliance');
+    _endSafeguardSession();
+    // Close the previous vault's screens before its configuration is
+    // replaced, then load the new configuration before showing them again.
+    setState(() {
+      _activeVault = null;
+      _activeScope = null;
+    });
+    StorageScope.register(scope, username);
+    await _databaseService.ensureScopeRow(scope);
+    await _reloadSafeguardService(forScope: scope);
+    if (!mounted) return;
+    setState(() {
+      _activeVault = vault;
+      _activeScope = scope;
+      _accountPasswordsKey = GlobalKey(); // A fresh vault screen for this appliance
+    });
+  }
+
+  /// Opens a Safeguard vault: its Password Vault, or Setup when it is not
+  /// set up yet (the first save then opens the Password Vault).
+  Future<void> _openSafeguard(LocalVault vault) async {
+    await _activateSafeguardVault(vault);
+    if (!mounted) return;
+    setState(() {
+      final hasConfig = _configManager.hasConfig;
+      _openVaultAfterSetup = !hasConfig;
+      _currentScreenIndex = hasConfig ? _passwordVaultIndex : _setupIndex;
+    });
+  }
+
+  Future<void> _openSafeguardSetup(LocalVault vault, {bool openVaultAfterSave = false}) async {
+    await _activateSafeguardVault(vault);
+    if (!mounted) return;
+    setState(() {
+      _openVaultAfterSetup = openVaultAfterSave;
+      _currentScreenIndex = _setupIndex;
+    });
+  }
+
+  /// Deletes what this device stores for a Safeguard vault: its Setup,
+  /// client certificate, vault type and offline cache.
+  Future<void> _deleteSafeguardData(LocalVault vault) async {
+    final username = _currentUser!.username;
+    final scope = StorageScope.forSafeguardVault(username, vault.id);
+    StorageScope.register(scope, username);
+    if (scope == _activeScope) {
+      _endSafeguardSession();
+      setState(() {
+        _activeVault = null;
+        _activeScope = null;
+        _currentScreenIndex = _vaultsIndex;
+      });
+      _configManager.clearCurrentConfig();
+    }
+    await _certificateService.deleteCertificates(username: scope);
+    await _configManager.deleteConfig(username: scope);
+    await VaultTypeStore().delete(scope);
+    await _databaseService.deleteScopeData(scope);
   }
 
   Future<void> _loadMainAvatar() async {
@@ -199,10 +312,10 @@ class _AppNavigatorState extends State<AppNavigator> {
     }
 
     // Clear authentication tokens to prevent cross-contamination with next user
-    if (_safeguardServiceReady) {
-      _safeguardService.logout();
+    _endSafeguardSession(); // The next user gets their own service
+    if (_currentUser != null) {
+      StorageScope.forgetOwner(_currentUser!.username);
     }
-    _safeguardServiceReady = false; // The next user gets their own service
     appLog('[MAIN] Authentication tokens cleared for user: ${_currentUser?.username}');
   
     // CRITICAL: Clear the stored session token so it's not restored for next user
@@ -214,6 +327,8 @@ class _AppNavigatorState extends State<AppNavigator> {
       _currentUser = null;
       _currentScreenIndex = _vaultsIndex; // Start at the Vaults list on next login
       _openVaultAfterSetup = false;
+      _activeVault = null;
+      _activeScope = null;
     });
     _configManager.clearCurrentConfig();
   }
@@ -260,11 +375,20 @@ class _AppNavigatorState extends State<AppNavigator> {
       );
     }
 
-    final hasSafeguard = _configManager.hasConfig;
-    // Without a Safeguard configuration the Password Vault cannot be shown.
-    final shownIndex = !hasSafeguard && _currentScreenIndex == _passwordVaultIndex
-        ? _setupIndex
-        : _currentScreenIndex;
+    final scope = _activeScope;
+    final hasSafeguard = scope != null && _configManager.hasConfig;
+    // Without a connected Safeguard vault only the Vaults list can be shown,
+    // and without its configuration the Password Vault cannot be shown.
+    final shownIndex = scope == null
+        ? _vaultsIndex
+        : !hasSafeguard && _currentScreenIndex == _passwordVaultIndex
+            ? _setupIndex
+            : _currentScreenIndex;
+    final title = shownIndex == _passwordVaultIndex
+        ? (_activeVault?.name ?? 'Password Vault')
+        : shownIndex == _setupIndex
+            ? 'Safeguard Setup'
+            : (_screenTitles[shownIndex] ?? 'Offline Safe');
 
     // Back on Setup or the Password Vault returns to the Vaults list.
     return PopScope(
@@ -276,7 +400,7 @@ class _AppNavigatorState extends State<AppNavigator> {
       },
       child: Scaffold(
       appBar: AppBar(
-        title: Text(_screenTitles[shownIndex] ?? 'Offline Safe'),
+        title: Text(title),
         elevation: 0,
         leading: shownIndex == _vaultsIndex
             ? null
@@ -292,10 +416,10 @@ class _AppNavigatorState extends State<AppNavigator> {
             onSelected: (String value) {
               if (value == 'vaults') {
                 _showVaults();
-              } else if (value == 'screen_0') {
-                setState(() => _currentScreenIndex = _setupIndex);
-              } else if (value == 'screen_1') {
-                _openSafeguard();
+              } else if (value == 'screen_0' && _activeVault != null) {
+                _openSafeguardSetup(_activeVault!);
+              } else if (value == 'screen_1' && _activeVault != null) {
+                _openSafeguard(_activeVault!);
               } else if (value == 'account_management') {
                 Navigator.of(context).push(
                   MaterialPageRoute(
@@ -328,6 +452,7 @@ class _AppNavigatorState extends State<AppNavigator> {
                     ],
                   ),
                 ),
+                if (_activeVault != null)
                 const PopupMenuItem<String>(
                   value: 'screen_0',
                   child: Row(
@@ -338,13 +463,14 @@ class _AppNavigatorState extends State<AppNavigator> {
                     ],
                   ),
                 ),
-                const PopupMenuItem<String>(
+                if (_activeVault != null)
+                PopupMenuItem<String>(
                   value: 'screen_1',
                   child: Row(
                     children: [
-                      Icon(Icons.lock, size: 20),
-                      SizedBox(width: 12),
-                      Text('Password Vault'),
+                      const Icon(Icons.lock, size: 20),
+                      const SizedBox(width: 12),
+                      Flexible(child: Text(_activeVault!.name, overflow: TextOverflow.ellipsis)),
                     ],
                   ),
                 ),
@@ -412,11 +538,15 @@ class _AppNavigatorState extends State<AppNavigator> {
       body: IndexedStack(
         index: shownIndex,
         children: [
+          if (scope == null)
+            const SizedBox.shrink()
+          else
           SetupScreen(
+            key: ValueKey('setup-$scope'),
             configManager: _configManager,
             onConfigSaved: () async {
               // Config saved, reload services
-              await _setupUserServices();
+              await _reloadSafeguardService();
               if (_openVaultAfterSetup && _configManager.hasConfig && mounted) {
                 setState(() {
                   _openVaultAfterSetup = false;
@@ -425,14 +555,14 @@ class _AppNavigatorState extends State<AppNavigator> {
               }
             },
             onSessionToken: _onSessionToken,
-            currentUsername: _currentUser?.username,
+            currentUsername: scope,
             safeguardService: _safeguardServiceReady ? _safeguardService : SafeguardService(
               serverAddress: _configManager.config?.serverAddress ?? '',
               pinnedCertSha256: _configManager.config?.pinnedCertSha256,
               certificateService: _certificateService,
               databaseService: _databaseService,
               dataEncryptionService: _dataEncryptionService,
-              username: _currentUser?.username ?? '',
+              username: scope,
             ),
             onNavigateToScreen: (index) {
               setState(() {
@@ -447,6 +577,7 @@ class _AppNavigatorState extends State<AppNavigator> {
           else
           AccountPasswordsScreen(
             key: _accountPasswordsKey,
+            localUsername: _currentUser!.username,
             configManager: _configManager,
             safeguardService: _safeguardServiceReady ? _safeguardService : SafeguardService(
               serverAddress: _configManager.config?.serverAddress ?? '',
@@ -454,9 +585,9 @@ class _AppNavigatorState extends State<AppNavigator> {
               certificateService: _certificateService,
               databaseService: _databaseService,
               dataEncryptionService: _dataEncryptionService,
-              username: _currentUser?.username ?? '',
+              username: scope,
             ),
-            currentUsername: _currentUser?.username,
+            currentUsername: scope,
             onNavigateToScreen: (index) {
               setState(() {
                 _currentScreenIndex = index;
@@ -467,23 +598,20 @@ class _AppNavigatorState extends State<AppNavigator> {
             onConfigSaved: () async {
               // Saved from the vault's setup overlay: rebuild services from
               // the new configuration and hand the new instance back.
-              await _setupUserServices();
+              await _reloadSafeguardService();
               return _safeguardServiceReady ? _safeguardService : null;
             },
           ),
           VaultsScreen(
             key: ValueKey('vaults-${_currentUser!.username}'),
-            store: LocalVaultStore(
-              databaseService: _databaseService,
-              encryptionService: _dataEncryptionService,
-              username: _currentUser!.username,
-            ),
-            safeguardAddress: hasSafeguard ? _configManager.config?.serverAddress : null,
+            store: _vaultStore(_currentUser!.username),
+            refreshToken: _vaultsRefresh,
+            safeguardAddressOf: (vault) => _configManager.storedServerAddress(
+                StorageScope.forSafeguardVault(_currentUser!.username, vault.id)),
             onOpenSafeguard: _openSafeguard,
-            onEditSafeguard: () => setState(() {
-              _openVaultAfterSetup = false;
-              _currentScreenIndex = _setupIndex;
-            }),
+            onSafeguardSetup: _openSafeguardSetup,
+            onSafeguardCreated: (vault) => _openSafeguardSetup(vault, openVaultAfterSave: true),
+            onDeleteSafeguard: _deleteSafeguardData,
           ),
         ],
       ),
@@ -495,20 +623,7 @@ class _AppNavigatorState extends State<AppNavigator> {
     setState(() {
       _openVaultAfterSetup = false;
       _currentScreenIndex = _vaultsIndex;
-    });
-  }
-
-  /// Opens the Password Vault, or Safeguard Setup when Safeguard is not set
-  /// up yet; the first save there then opens the Password Vault.
-  void _openSafeguard() {
-    setState(() {
-      if (_configManager.hasConfig) {
-        _openVaultAfterSetup = false;
-        _currentScreenIndex = _passwordVaultIndex;
-      } else {
-        _openVaultAfterSetup = true;
-        _currentScreenIndex = _setupIndex;
-      }
+      _vaultsRefresh++; // A Setup may have changed a server address
     });
   }
 }

@@ -128,7 +128,7 @@ extension _VaultAuth on _AccountPasswordsScreenState {
       _setState(() {
         _isOfflineMode = false;
       });
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null && user.isOffline) {
         await _databaseService.updateUser(user.copyWith(isOffline: false));
       }
@@ -159,7 +159,7 @@ extension _VaultAuth on _AccountPasswordsScreenState {
         _isOfflineMode = false;
       });
       // Update user preference to online mode
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null) {
         final updatedUser = user.copyWith(isOffline: false);
         await _databaseService.updateUser(updatedUser);

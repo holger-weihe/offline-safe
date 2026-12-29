@@ -6,10 +6,11 @@ import '../models/account_tree.dart';
 import '../models/cached_password.dart';
 import '../models/cached_account.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
+import '../utils/storage_scope.dart';
 
 class DatabaseService {
   static const String _oldDbName = 'sgpwmobile.db';
-  static const int _dbVersion = 6;
+  static const int _dbVersion = 8;
 
   static const String usersTable = 'users';
   static const String accountTreeTable = 'account_tree';
@@ -24,6 +25,8 @@ class DatabaseService {
 
   /// Get or initialize database for a specific user
   Future<Database> getDatabase(String username) async {
+    // A Safeguard vault scope lives in its owner's database
+    username = StorageScope.ownerOf(username);
     // Check and run migration on first app access
     if (!_migrationChecked) {
       _migrationChecked = true;
@@ -42,6 +45,7 @@ class DatabaseService {
 
   /// Close database connection for a specific user
   Future<void> closeDatabase(String username) async {
+    username = StorageScope.ownerOf(username);
     if (_databases.containsKey(username)) {
       try {
         await _databases[username]!.close();
@@ -306,22 +310,7 @@ class DatabaseService {
     ''');
 
     // Account tree table (hierarchy of folders and accounts)
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS $accountTreeTable (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        username TEXT NOT NULL,
-        name TEXT NOT NULL,
-        parent_id TEXT,
-        account_id TEXT,
-        is_folder INTEGER DEFAULT 1,
-        depth INTEGER,
-        synced_at TEXT NOT NULL,
-        account_data TEXT,
-        sequence_order INTEGER,
-        FOREIGN KEY (username) REFERENCES $usersTable(username) ON DELETE CASCADE,
-        UNIQUE (username, name, parent_id)
-      )
-    ''');
+    await _createAccountTreeTable(db, accountTreeTable);
 
     // Cached passwords table (per-user encrypted password cache)
     await db.execute('''
@@ -341,22 +330,7 @@ class DatabaseService {
     ''');
 
     // Cached accounts table (accounts from API for offline access)
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS $cachedAccountsTable (
-        id TEXT PRIMARY KEY,
-        username TEXT NOT NULL,
-        name TEXT NOT NULL,
-        account_name TEXT,
-        url TEXT,
-        notes TEXT,
-        has_password INTEGER DEFAULT 0,
-        endpoint TEXT,
-        cached_at TEXT NOT NULL,
-        raw_data TEXT,
-        FOREIGN KEY (username) REFERENCES $usersTable(username) ON DELETE CASCADE,
-        UNIQUE (username, id)
-      )
-    ''');
+    await _createCachedAccountsTable(db, cachedAccountsTable);
 
     // Create indexes for faster lookups
     await db.execute(
@@ -369,6 +343,73 @@ class DatabaseService {
     await _createLocalVaultTables(db);
   }
 
+  /// The account tree of a Safeguard vault scope. Node ids count from 1 in
+  /// every scope (parent_id refers to them), so the key is (username, id).
+  Future<void> _createAccountTreeTable(Database db, String table) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $table (
+        id INTEGER NOT NULL,
+        username TEXT NOT NULL,
+        name TEXT NOT NULL,
+        parent_id TEXT,
+        account_id TEXT,
+        is_folder INTEGER DEFAULT 1,
+        depth INTEGER,
+        synced_at TEXT NOT NULL,
+        account_data TEXT,
+        sequence_order INTEGER,
+        PRIMARY KEY (username, id),
+        FOREIGN KEY (username) REFERENCES $usersTable(username) ON DELETE CASCADE,
+        UNIQUE (username, name, parent_id)
+      )
+    ''');
+  }
+
+  /// Accounts cached for offline use. Several Safeguard vaults can show the
+  /// same appliance account, so the key is (username, id).
+  Future<void> _createCachedAccountsTable(Database db, String table) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $table (
+        id TEXT NOT NULL,
+        username TEXT NOT NULL,
+        name TEXT NOT NULL,
+        account_name TEXT,
+        url TEXT,
+        notes TEXT,
+        has_password INTEGER DEFAULT 0,
+        endpoint TEXT,
+        cached_at TEXT NOT NULL,
+        raw_data TEXT,
+        PRIMARY KEY (username, id),
+        FOREIGN KEY (username) REFERENCES $usersTable(username) ON DELETE CASCADE
+      )
+    ''');
+  }
+
+  /// Rebuilds the account tree and cached accounts tables with keys per
+  /// scope (database version 8), keeping their rows.
+  Future<void> _rekeyCacheTables(Database db) async {
+    const treeColumns = 'id, username, name, parent_id, account_id, is_folder, depth, '
+        'synced_at, account_data, sequence_order';
+    const accountColumns = 'id, username, name, account_name, url, notes, has_password, '
+        'endpoint, cached_at, raw_data';
+    for (final (table, create, columns) in [
+      (accountTreeTable, _createAccountTreeTable, treeColumns),
+      (cachedAccountsTable, _createCachedAccountsTable, accountColumns),
+    ]) {
+      final rebuilt = '${table}_rekeyed';
+      await db.execute('DROP TABLE IF EXISTS $rebuilt');
+      await create(db, rebuilt);
+      await db.execute('INSERT OR IGNORE INTO $rebuilt ($columns) SELECT $columns FROM $table');
+      await db.execute('DROP TABLE $table');
+      await db.execute('ALTER TABLE $rebuilt RENAME TO $table');
+    }
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_account_tree_username ON $accountTreeTable(username)');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS idx_cached_accounts_username ON $cachedAccountsTable(username)');
+  }
+
   /// Tables for vaults kept only on this device. An entry's fields are one
   /// encrypted JSON object in `data`.
   Future<void> _createLocalVaultTables(Database db) async {
@@ -376,7 +417,8 @@ class DatabaseService {
       CREATE TABLE IF NOT EXISTS $localVaultsTable (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        kind TEXT NOT NULL DEFAULT 'local'
       )
     ''');
     await db.execute('''
@@ -398,6 +440,9 @@ class DatabaseService {
     if (oldVersion < 6) {
       await _createLocalVaultTables(db);
       appLog('Database migrated: Created local vault tables');
+    } else if (oldVersion < 7) {
+      await db.execute("ALTER TABLE $localVaultsTable ADD COLUMN kind TEXT NOT NULL DEFAULT 'local'");
+      appLog('Database migrated: Added the vault kind');
     }
     if (oldVersion < 2) {
       // Add is_offline column to users table if it doesn't exist
@@ -482,6 +527,12 @@ class DatabaseService {
       } catch (e) {
         appLog('Migration note (account_created_date): $e');
       }
+    }
+
+    // Runs last: the steps above may still create the old tables
+    if (oldVersion < 8) {
+      await _rekeyCacheTables(db);
+      appLog('Database migrated: Account tree and cached accounts keyed per vault');
     }
   }
 
@@ -569,15 +620,50 @@ class DatabaseService {
   }
 
   /// Delete a user and all associated data
+  /// Makes sure the users table has a row for a Safeguard vault [scope], so
+  /// its cached accounts and passwords satisfy the foreign keys. Nothing to
+  /// do for the vault whose scope is the username.
+  Future<void> ensureScopeRow(String scope) async {
+    if (StorageScope.ownerOf(scope) == scope) return;
+    final db = await getDatabase(scope);
+    await db.insert(
+      usersTable,
+      {
+        'username': scope,
+        'password_hash': '',
+        'created_at': DateTime.now().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.ignore,
+    );
+  }
+
+  /// Deletes everything cached for a Safeguard vault [scope]: its account
+  /// tree, cached accounts and passwords. For any other vault the scope row
+  /// is deleted too.
+  Future<void> deleteScopeData(String scope) async {
+    final db = await getDatabase(scope);
+    for (final table in [accountTreeTable, cachedAccountsTable, cachedPasswordsTable]) {
+      await db.delete(table, where: 'username = ?', whereArgs: [scope]);
+    }
+    if (StorageScope.ownerOf(scope) != scope) {
+      await db.delete(usersTable, where: 'username = ?', whereArgs: [scope]);
+    }
+  }
+
   Future<void> deleteUser(String username) async {
     final db = await getDatabase(username);
+    final scopePrefix = '$username/safeguard/';
     await db.transaction((txn) async {
-      // Delete cascades to account_tree and cached_passwords via foreign key
+      // Delete cascades to account_tree and cached_passwords via foreign key.
+      // The rows of the user's other Safeguard vaults go too.
       await txn.delete(
         usersTable,
-        where: 'username = ?',
-        whereArgs: [username],
+        where: 'username = ? OR substr(username, 1, ?) = ?',
+        whereArgs: [username, scopePrefix.length, scopePrefix],
       );
+      // The user's local vaults and their entries
+      await txn.delete(localVaultEntriesTable);
+      await txn.delete(localVaultsTable);
     });
   }
 
@@ -771,8 +857,7 @@ class DatabaseService {
             {
               'username': cachedPassword.username,
               'password_hash': '',
-              'is_logged_in': 0,
-              'last_login': DateTime.now().toIso8601String(),
+              'created_at': DateTime.now().toIso8601String(),
             },
             conflictAlgorithm: ConflictAlgorithm.ignore,
           );

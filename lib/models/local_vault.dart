@@ -1,10 +1,21 @@
 import '../widgets/edit_account_screen.dart';
 
-/// A vault kept only on this device, next to the Safeguard vault.
+/// What a vault in the Vaults list holds.
+enum VaultKind {
+  /// Entries kept only on this device.
+  local,
+
+  /// The accounts of a Safeguard appliance, set up in Safeguard Setup.
+  safeguard,
+}
+
+/// A vault in the Vaults list: entries kept on this device, or a Safeguard
+/// appliance.
 class LocalVault {
   final String id;
   final String name;
   final DateTime createdAt;
+  final VaultKind kind;
 
   /// Number of entries, filled in when vaults are listed.
   final int entryCount;
@@ -13,8 +24,11 @@ class LocalVault {
     required this.id,
     required this.name,
     required this.createdAt,
+    this.kind = VaultKind.local,
     this.entryCount = 0,
   });
+
+  bool get isSafeguard => kind == VaultKind.safeguard;
 }
 
 /// One password entry in a [LocalVault].
@@ -73,14 +87,12 @@ Map<String, dynamic> applyAccountEdit(Map<String, dynamic> fields, AccountEdit e
 
 /// Checks a vault name; returns a message for the user, or null when fine.
 ///
-/// "Safeguard" is reserved for the Safeguard vault, and names are unique
-/// (ignoring case) among [existing].
+/// Names are unique (ignoring case) among [existing].
 String? validateVaultName(String name, Iterable<String> existing) {
   final trimmed = name.trim();
   if (trimmed.isEmpty) return 'Enter a name';
   if (trimmed.length > 100) return 'Use at most 100 characters';
   final lower = trimmed.toLowerCase();
-  if (lower == 'safeguard') return '"Safeguard" is the Safeguard vault';
   if (existing.any((e) => e.trim().toLowerCase() == lower)) {
     return 'A vault named "$trimmed" already exists';
   }

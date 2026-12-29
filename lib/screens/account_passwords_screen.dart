@@ -39,7 +39,13 @@ class AccountPasswordsScreen extends StatefulWidget {
   final ConfigurationManager configManager;
   final SafeguardService safeguardService;
   final Function(VoidCallback)? onScreenReady;
+  /// Storage scope of this Safeguard vault: configuration, certificate,
+  /// vault type and offline cache are kept under it (see StorageScope).
   final String? currentUsername;
+
+  /// The logged-in local user, for settings kept on the user (offline mode).
+  /// Defaults to [currentUsername].
+  final String? localUsername;
   final ValueChanged<int>? onNavigateToScreen;
   final VoidCallback? onLogout;
   final Function(AuthToken?)? onSessionToken;
@@ -55,6 +61,7 @@ class AccountPasswordsScreen extends StatefulWidget {
     required this.safeguardService,
     this.onScreenReady,
     this.currentUsername,
+    this.localUsername,
     this.onNavigateToScreen,
     this.onLogout,
     this.onSessionToken,

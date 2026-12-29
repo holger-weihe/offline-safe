@@ -24,7 +24,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
     _lastLoadedUsername = widget.currentUsername;
     
     try {
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null && mounted) {
         _setState(() {
           _isOfflineMode = user.isOffline;
@@ -458,7 +458,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
         }
 
         // Update user's offline preference
-        final user = await _databaseService.getUser(widget.currentUsername!);
+        final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
         if (user != null) {
           final updatedUser = user.copyWith(isOffline: true);
           await _databaseService.updateUser(updatedUser);
@@ -631,7 +631,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
         }
 
         // Update user's offline preference
-        final user = await _databaseService.getUser(widget.currentUsername!);
+        final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
         if (user != null) {
           final updatedUser = user.copyWith(isOffline: false);
           await _databaseService.updateUser(updatedUser);
@@ -765,7 +765,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
       }
 
       // Step 5: Update user's offline preference and reload
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null) {
         final updatedUser = user.copyWith(isOffline: true);
         await _databaseService.updateUser(updatedUser);

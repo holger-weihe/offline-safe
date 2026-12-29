@@ -2,6 +2,7 @@ import '../models/local_vault.dart';
 import 'data_encryption_service.dart';
 import 'database_service.dart';
 import 'safeguard_service.dart' show newFolderId;
+import '../utils/storage_scope.dart';
 
 /// Reads and writes the vaults kept only on this device for one local user.
 ///
@@ -22,7 +23,7 @@ class LocalVaultStore {
   Future<List<LocalVault>> listVaults() async {
     final db = await databaseService.getDatabase(username);
     final rows = await db.rawQuery('''
-      SELECT v.id, v.name, v.created_at, COUNT(e.id) AS entry_count
+      SELECT v.id, v.name, v.created_at, v.kind, COUNT(e.id) AS entry_count
       FROM ${DatabaseService.localVaultsTable} v
       LEFT JOIN ${DatabaseService.localVaultEntriesTable} e ON e.vault_id = v.id
       GROUP BY v.id
@@ -33,23 +34,49 @@ class LocalVaultStore {
               id: r['id'] as String,
               name: r['name'] as String,
               createdAt: DateTime.parse(r['created_at'] as String),
+              kind: r['kind'] == VaultKind.safeguard.name ? VaultKind.safeguard : VaultKind.local,
               entryCount: (r['entry_count'] as int?) ?? 0,
             ))
         .toList();
   }
 
-  Future<LocalVault> createVault(String name) async {
+  Future<LocalVault> createVault(String name, {VaultKind kind = VaultKind.local}) async {
     final existing = (await listVaults()).map((v) => v.name);
     final error = validateVaultName(name, existing);
     if (error != null) throw FormatException(error);
-    final vault = LocalVault(id: newFolderId(), name: name.trim(), createdAt: DateTime.now().toUtc());
+    final vault = LocalVault(id: newFolderId(), name: name.trim(), createdAt: DateTime.now().toUtc(), kind: kind);
+    await _insertVault(vault);
+    return vault;
+  }
+
+  Future<void> _insertVault(LocalVault vault) async {
     final db = await databaseService.getDatabase(username);
     await db.insert(DatabaseService.localVaultsTable, {
       'id': vault.id,
       'name': vault.name,
       'created_at': vault.createdAt.toIso8601String(),
+      'kind': vault.kind.name,
     });
-    return vault;
+  }
+
+  /// Lists the Safeguard setup that existed before vaults were added as a
+  /// Safeguard vault named "Safeguard", once. Call after login with whether
+  /// that setup is stored. Deleting the vault deletes the setup, so it is
+  /// not listed again.
+  Future<void> adoptExistingSafeguardSetup({required bool hasSetup}) async {
+    if (!hasSetup) return;
+    final vaults = await listVaults();
+    if (vaults.any((v) => v.id == StorageScope.legacyVaultId)) return;
+    var name = 'Safeguard';
+    for (var i = 2; vaults.any((v) => v.name.toLowerCase() == name.toLowerCase()); i++) {
+      name = 'Safeguard $i';
+    }
+    await _insertVault(LocalVault(
+      id: StorageScope.legacyVaultId,
+      name: name,
+      createdAt: DateTime.now().toUtc(),
+      kind: VaultKind.safeguard,
+    ));
   }
 
   Future<void> renameVault(String id, String name) async {

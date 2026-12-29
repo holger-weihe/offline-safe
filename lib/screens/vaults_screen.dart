@@ -4,28 +4,45 @@ import '../models/local_vault.dart';
 import '../services/local_vault_store.dart';
 import 'local_vault_screen.dart';
 
-/// The first screen after login: the Safeguard vault and the user's vaults
-/// kept on this device.
+/// The first screen after login: the user's vaults.
 ///
-/// "Safeguard" is always listed and cannot be deleted. Tapping it opens the
-/// Password Vault, or Safeguard Setup when no appliance is set up yet; its
-/// pencil opens Setup. Other vaults open their own list of entries; their
-/// pencil renames or deletes them.
+/// A vault is either kept on this device, or a Safeguard vault that shows the
+/// accounts of one Safeguard appliance. Tapping a Safeguard vault opens its
+/// Password Vault, or Safeguard Setup when it is not set up yet. Every vault
+/// has a pencil to rename or delete it; for a Safeguard vault it also leads
+/// to Safeguard Setup.
 class VaultsScreen extends StatefulWidget {
   final LocalVaultStore store;
 
-  /// The Safeguard server address, or null when Safeguard is not set up.
-  final String? safeguardAddress;
+  /// The server address of a Safeguard vault, or null when not set up.
+  final Future<String?> Function(LocalVault vault) safeguardAddressOf;
 
-  final VoidCallback onOpenSafeguard;
-  final VoidCallback onEditSafeguard;
+  /// Opens a Safeguard vault: its Password Vault, or Setup when not set up.
+  final ValueChanged<LocalVault> onOpenSafeguard;
+
+  /// Opens Safeguard Setup for a Safeguard vault.
+  final ValueChanged<LocalVault> onSafeguardSetup;
+
+  /// Called after a Safeguard vault was created, to set it up.
+  final ValueChanged<LocalVault> onSafeguardCreated;
+
+  /// Deletes what is stored for a Safeguard vault (setup, client
+  /// certificate, offline cache) before the vault itself is deleted.
+  final Future<void> Function(LocalVault vault) onDeleteSafeguard;
+
+  /// Changed by the parent to make the list reload, for example after a
+  /// Safeguard vault was set up.
+  final int refreshToken;
 
   const VaultsScreen({
     super.key,
     required this.store,
-    required this.safeguardAddress,
+    required this.safeguardAddressOf,
     required this.onOpenSafeguard,
-    required this.onEditSafeguard,
+    required this.onSafeguardSetup,
+    required this.onSafeguardCreated,
+    required this.onDeleteSafeguard,
+    this.refreshToken = 0,
   });
 
   @override
@@ -34,6 +51,7 @@ class VaultsScreen extends StatefulWidget {
 
 class _VaultsScreenState extends State<VaultsScreen> {
   List<LocalVault> _vaults = const [];
+  Map<String, String?> _addresses = const {};
   bool _loading = true;
   String? _error;
 
@@ -43,12 +61,22 @@ class _VaultsScreenState extends State<VaultsScreen> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(VaultsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshToken != widget.refreshToken) _load();
+  }
+
   Future<void> _load() async {
     try {
       final vaults = await widget.store.listVaults();
+      final addresses = <String, String?>{
+        for (final v in vaults.where((v) => v.isSafeguard)) v.id: await widget.safeguardAddressOf(v),
+      };
       if (!mounted) return;
       setState(() {
         _vaults = vaults;
+        _addresses = addresses;
         _loading = false;
         _error = null;
       });
@@ -65,43 +93,50 @@ class _VaultsScreenState extends State<VaultsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  /// Asks for a vault name. [vault] is null for a new vault; for an existing
-  /// one the dialog also offers Delete. Returns the name, '' for delete, or
-  /// null when cancelled.
-  Future<String?> _askName({LocalVault? vault}) {
-    return showDialog<String>(
+  Future<_VaultDialogResult?> _showDialog({LocalVault? vault}) {
+    return showDialog<_VaultDialogResult>(
       context: context,
-      builder: (context) => _VaultNameDialog(
-        initial: vault?.name ?? '',
+      builder: (context) => _VaultDialog(
+        vault: vault,
         existing: _vaults.where((v) => v.id != vault?.id).map((v) => v.name).toList(),
-        canDelete: vault != null,
       ),
     );
   }
 
   Future<void> _addVault() async {
-    final name = await _askName();
-    if (name == null || name.isEmpty) return;
+    final result = await _showDialog();
+    if (result == null || result.action != _VaultAction.save) return;
     try {
-      await widget.store.createVault(name);
+      final kind = result.safeguard ? VaultKind.safeguard : VaultKind.local;
+      final vault = await widget.store.createVault(result.name, kind: kind);
       await _load();
-      _showMessage('Created vault "${name.trim()}".');
+      if (vault.isSafeguard) {
+        widget.onSafeguardCreated(vault);
+      } else {
+        _showMessage('Created vault "${vault.name}".');
+      }
     } catch (e) {
       _showMessage(e is FormatException ? e.message : 'Could not create the vault: $e');
     }
   }
 
   Future<void> _editVault(LocalVault vault) async {
-    final name = await _askName(vault: vault);
-    if (name == null) return;
+    final result = await _showDialog(vault: vault);
+    if (result == null) return;
     try {
-      if (name.isEmpty) {
-        if (!await _confirmDelete(vault)) return;
-        await widget.store.deleteVault(vault.id);
-        _showMessage('Deleted vault "${vault.name}".');
-      } else if (name.trim() != vault.name) {
-        await widget.store.renameVault(vault.id, name);
-        _showMessage('Renamed vault to "${name.trim()}".');
+      switch (result.action) {
+        case _VaultAction.setup:
+          widget.onSafeguardSetup(vault);
+          return;
+        case _VaultAction.delete:
+          if (!await _confirmDelete(vault)) return;
+          if (vault.isSafeguard) await widget.onDeleteSafeguard(vault);
+          await widget.store.deleteVault(vault.id);
+          _showMessage('Deleted vault "${vault.name}".');
+        case _VaultAction.save:
+          if (result.name.trim() == vault.name) return;
+          await widget.store.renameVault(vault.id, result.name);
+          _showMessage('Renamed vault to "${result.name.trim()}".');
       }
       await _load();
     } catch (e) {
@@ -111,14 +146,22 @@ class _VaultsScreenState extends State<VaultsScreen> {
 
   Future<bool> _confirmDelete(LocalVault vault) async {
     final colors = Theme.of(context).colorScheme;
-    final entries = vault.entryCount == 1 ? '1 entry' : '${vault.entryCount} entries';
+    final String message;
+    if (vault.isSafeguard) {
+      message = 'Delete the Safeguard vault "${vault.name}"? Its Safeguard Setup, client '
+          'certificate and offline password cache on this device are deleted. '
+          'Nothing changes on the Safeguard appliance.';
+    } else {
+      final entries = vault.entryCount == 1 ? '1 entry' : '${vault.entryCount} entries';
+      message = vault.entryCount == 0
+          ? 'Delete the vault "${vault.name}"?'
+          : 'Delete the vault "${vault.name}" and its $entries? This cannot be undone.';
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete vault?'),
-        content: Text(vault.entryCount == 0
-            ? 'Delete the vault "${vault.name}"?'
-            : 'Delete the vault "${vault.name}" and its $entries? This cannot be undone.'),
+        content: Text(message),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
           TextButton(
@@ -132,16 +175,24 @@ class _VaultsScreenState extends State<VaultsScreen> {
   }
 
   Future<void> _openVault(LocalVault vault) async {
+    if (vault.isSafeguard) {
+      widget.onOpenSafeguard(vault);
+      return;
+    }
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => LocalVaultScreen(store: widget.store, vault: vault),
     ));
     await _load(); // Entry counts may have changed
   }
 
+  String _subtitle(LocalVault vault) {
+    if (vault.isSafeguard) return _addresses[vault.id] ?? 'Safeguard · not set up yet';
+    return vault.entryCount == 1 ? '1 entry' : '${vault.entryCount} entries';
+  }
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final address = widget.safeguardAddress;
 
     return Scaffold(
       body: _loading
@@ -152,7 +203,7 @@ class _VaultsScreenState extends State<VaultsScreen> {
                 Padding(
                   padding: const EdgeInsets.only(left: 4, bottom: 8),
                   child: Text(
-                    'Vaults (${_vaults.length + 1})',
+                    'Vaults (${_vaults.length})',
                     style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -161,27 +212,24 @@ class _VaultsScreenState extends State<VaultsScreen> {
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Text(_error!, style: TextStyle(color: colors.error)),
                   ),
-                Card(
-                  child: ListTile(
-                    leading: Icon(Icons.shield, color: colors.primary),
-                    title: const Text('Safeguard', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: Text(address ?? 'Not set up yet'),
-                    trailing: IconButton(
-                      tooltip: 'Safeguard Setup',
-                      icon: const Icon(Icons.edit),
-                      onPressed: widget.onEditSafeguard,
+                if (_vaults.isEmpty && _error == null)
+                  Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      'No vaults yet. Use "Add vault" to create one, either kept on this '
+                      'device or connected to a Safeguard appliance.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: colors.onSurfaceVariant),
                     ),
-                    onTap: widget.onOpenSafeguard,
                   ),
-                ),
                 for (final vault in _vaults)
                   Card(
                     child: ListTile(
-                      leading: Icon(Icons.inventory_2, color: colors.primary),
+                      leading: Icon(vault.isSafeguard ? Icons.shield : Icons.inventory_2, color: colors.primary),
                       title: Text(vault.name, style: const TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text(vault.entryCount == 1 ? '1 entry' : '${vault.entryCount} entries'),
+                      subtitle: Text(_subtitle(vault)),
                       trailing: IconButton(
-                        tooltip: 'Rename or delete',
+                        tooltip: 'Edit vault',
                         icon: const Icon(Icons.edit),
                         onPressed: () => _editVault(vault),
                       ),
@@ -199,20 +247,33 @@ class _VaultsScreenState extends State<VaultsScreen> {
   }
 }
 
-/// Name dialog for a new vault, or rename/delete for an existing one.
-class _VaultNameDialog extends StatefulWidget {
-  final String initial;
-  final List<String> existing;
-  final bool canDelete;
+enum _VaultAction { save, delete, setup }
 
-  const _VaultNameDialog({required this.initial, required this.existing, required this.canDelete});
+class _VaultDialogResult {
+  final _VaultAction action;
+  final String name;
+  final bool safeguard;
 
-  @override
-  State<_VaultNameDialog> createState() => _VaultNameDialogState();
+  const _VaultDialogResult(this.action, {this.name = '', this.safeguard = false});
 }
 
-class _VaultNameDialogState extends State<_VaultNameDialog> {
-  late final TextEditingController _name = TextEditingController(text: widget.initial);
+/// New vault (name and the Safeguard switch), or edit an existing vault
+/// (rename, delete, and Safeguard Setup for a Safeguard vault).
+class _VaultDialog extends StatefulWidget {
+  final LocalVault? vault;
+  final List<String> existing;
+
+  const _VaultDialog({required this.vault, required this.existing});
+
+  @override
+  State<_VaultDialog> createState() => _VaultDialogState();
+}
+
+class _VaultDialogState extends State<_VaultDialog> {
+  late final TextEditingController _name = TextEditingController(text: widget.vault?.name ?? '');
+  bool _safeguard = false;
+
+  bool get _isNew => widget.vault == null;
 
   @override
   void dispose() {
@@ -220,39 +281,76 @@ class _VaultNameDialogState extends State<_VaultNameDialog> {
     super.dispose();
   }
 
+  void _save() => Navigator.pop(
+        context,
+        _VaultDialogResult(_VaultAction.save, name: _name.text, safeguard: _safeguard),
+      );
+
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final text = _name.text;
     final error = text.isEmpty ? null : validateVaultName(text, widget.existing);
-    final canSave = text.trim().isNotEmpty && error == null && text.trim() != widget.initial;
+    final canSave = text.trim().isNotEmpty && error == null && text.trim() != widget.vault?.name;
+    final isSafeguardVault = widget.vault?.isSafeguard ?? false;
 
     return AlertDialog(
-      title: Text(widget.canDelete ? 'Edit vault' : 'New vault'),
-      content: TextField(
-        controller: _name,
-        autofocus: true,
-        maxLength: 100,
-        decoration: InputDecoration(
-          labelText: 'Name',
-          border: const OutlineInputBorder(),
-          errorText: error,
+      title: Text(_isNew ? 'New vault' : 'Edit vault'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _name,
+              autofocus: _isNew,
+              maxLength: 100,
+              decoration: InputDecoration(
+                labelText: 'Name',
+                border: const OutlineInputBorder(),
+                errorText: error,
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) {
+                if (canSave) _save();
+              },
+            ),
+            if (_isNew)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                secondary: Icon(Icons.shield, color: _safeguard ? colors.primary : colors.onSurfaceVariant),
+                title: const Text('Safeguard vault'),
+                subtitle: Text(_safeguard
+                    ? 'Shows the accounts of a Safeguard appliance. Safeguard Setup opens next.'
+                    : 'Off: entries are kept only on this device.'),
+                value: _safeguard,
+                onChanged: (value) => setState(() => _safeguard = value),
+              ),
+            if (isSafeguardVault) ...[
+              const SizedBox(height: 4),
+              OutlinedButton.icon(
+                onPressed: () => Navigator.pop(context, const _VaultDialogResult(_VaultAction.setup)),
+                icon: const Icon(Icons.settings),
+                label: const Text('Safeguard Setup'),
+              ),
+            ],
+            if (!_isNew) ...[
+              const SizedBox(height: 4),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(foregroundColor: colors.error),
+                onPressed: () => Navigator.pop(context, const _VaultDialogResult(_VaultAction.delete)),
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Delete vault'),
+              ),
+            ],
+          ],
         ),
-        onChanged: (_) => setState(() {}),
-        onSubmitted: (_) {
-          if (canSave) Navigator.pop(context, _name.text);
-        },
       ),
       actions: [
-        if (widget.canDelete)
-          TextButton(
-            onPressed: () => Navigator.pop(context, ''),
-            child: Text('Delete', style: TextStyle(color: colors.error)),
-          ),
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
-          onPressed: canSave ? () => Navigator.pop(context, _name.text) : null,
-          child: Text(widget.canDelete ? 'Rename' : 'Create'),
+          onPressed: canSave ? _save : null,
+          child: Text(_isNew ? 'Create' : 'Rename'),
         ),
       ],
     );

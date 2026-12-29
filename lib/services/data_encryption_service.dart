@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../utils/app_log.dart';
 import '../utils/pbkdf2.dart';
+import '../utils/storage_scope.dart';
 
 /// Encrypts sensitive data stored in the local database (cached passwords).
 ///
@@ -71,7 +72,7 @@ class DataEncryptionService {
   // Unlocking and locking
   // ---------------------------------------------------------------------------
 
-  bool isUnlocked(String username) => _unlockedKeys.containsKey(username);
+  bool isUnlocked(String username) => _unlockedKeys.containsKey(StorageScope.ownerOf(username));
 
   /// Forget the user's data key (on logout).
   static void lock(String username) => _unlockedKeys.remove(username);
@@ -267,7 +268,8 @@ class DataEncryptionService {
   // ---------------------------------------------------------------------------
 
   encrypt.Key _getKey(String username) {
-    final key = _unlockedKeys[username];
+    // A Safeguard vault scope uses its owner's data key
+    final key = _unlockedKeys[StorageScope.ownerOf(username)];
     if (key == null) throw EncryptionLockedException();
     return key;
   }

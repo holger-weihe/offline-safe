@@ -10,6 +10,8 @@ import '../services/vault_type_store.dart';
 import '../services/biometric_auth_service.dart';
 import '../services/avatar_service.dart';
 import '../services/data_encryption_service.dart';
+import '../services/local_vault_store.dart';
+import '../utils/storage_scope.dart';
 import 'change_password_screen.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
@@ -297,6 +299,22 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     });
 
     try {
+      // Scopes of the user's other Safeguard vaults, read before the user's
+      // database is deleted. Their setups are stored outside the database.
+      final otherScopes = <String>[];
+      try {
+        final vaults = await LocalVaultStore(
+          databaseService: _databaseService,
+          encryptionService: DataEncryptionService(),
+          username: username,
+        ).listVaults();
+        for (final v in vaults.where((v) => v.isSafeguard && v.id != StorageScope.legacyVaultId)) {
+          otherScopes.add(StorageScope.forSafeguardVault(username, v.id));
+        }
+      } catch (e) {
+        appLog('[USER_DELETE] Could not list the Safeguard vaults of $username: $e');
+      }
+
       // Require password confirmation for deletion
       final result = await _userAuthService.deleteUser(
         username: username,
@@ -308,6 +326,11 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         await _certificateService.deleteCertificates(username: username);
         await _configManager.deleteConfig(username: username);
         await VaultTypeStore().delete(username);
+        for (final scope in otherScopes) {
+          await _certificateService.deleteCertificates(username: scope);
+          await _configManager.deleteConfig(username: scope);
+          await VaultTypeStore().delete(scope);
+        }
         await _avatarService.deleteAvatar(username);
         await DataEncryptionService().deleteKey(username);
 

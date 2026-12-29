@@ -18,9 +18,10 @@ void main() {
       expect(validateVaultName('x' * 101, []), 'Use at most 100 characters');
     });
 
-    test('reserves "Safeguard" in any case', () {
-      expect(validateVaultName('safeguard', []), isNotNull);
-      expect(validateVaultName(' SAFEGUARD ', []), isNotNull);
+    test('allows several Safeguard vaults with their own names', () {
+      expect(validateVaultName('Safeguard', []), isNull);
+      expect(validateVaultName('Safeguard Lab', ['Safeguard']), isNull);
+      expect(validateVaultName('safeguard', ['Safeguard']), isNotNull);
     });
 
     test('refuses duplicates ignoring case and spaces', () {
