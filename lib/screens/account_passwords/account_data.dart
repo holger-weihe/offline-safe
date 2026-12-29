@@ -222,6 +222,13 @@ extension _VaultData on _AccountPasswordsScreenState {
             }
           }
 
+          // Entries in Safeguard's folder layout carry only their id, so
+          // take the name from the entry itself.
+          if (!isFolder && accountDataMap != null) {
+            final entryName = (accountDataMap['Name'] ?? '').toString().trim();
+            if (entryName.isNotEmpty) name = entryName;
+          }
+
           final treeNode = AccountTree(
             id: nodeId,
             username: widget.currentUsername!,

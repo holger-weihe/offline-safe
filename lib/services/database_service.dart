@@ -10,7 +10,7 @@ import '../utils/storage_scope.dart';
 
 class DatabaseService {
   static const String _oldDbName = 'sgpwmobile.db';
-  static const int _dbVersion = 8;
+  static const int _dbVersion = 9;
 
   static const String usersTable = 'users';
   static const String accountTreeTable = 'account_tree';
@@ -359,8 +359,7 @@ class DatabaseService {
         account_data TEXT,
         sequence_order INTEGER,
         PRIMARY KEY (username, id),
-        FOREIGN KEY (username) REFERENCES $usersTable(username) ON DELETE CASCADE,
-        UNIQUE (username, name, parent_id)
+        FOREIGN KEY (username) REFERENCES $usersTable(username) ON DELETE CASCADE
       )
     ''');
   }
@@ -387,7 +386,10 @@ class DatabaseService {
   }
 
   /// Rebuilds the account tree and cached accounts tables with keys per
-  /// scope (database version 8), keeping their rows.
+  /// scope (database version 8) and without the account tree's old
+  /// UNIQUE (username, name, parent_id) rule (version 9), keeping their rows.
+  /// That rule made entries in the same folder replace each other, because
+  /// entries in Safeguard's folder layout carry no name of their own.
   Future<void> _rekeyCacheTables(Database db) async {
     const treeColumns = 'id, username, name, parent_id, account_id, is_folder, depth, '
         'synced_at, account_data, sequence_order';
@@ -530,9 +532,9 @@ class DatabaseService {
     }
 
     // Runs last: the steps above may still create the old tables
-    if (oldVersion < 8) {
+    if (oldVersion < 9) {
       await _rekeyCacheTables(db);
-      appLog('Database migrated: Account tree and cached accounts keyed per vault');
+      appLog('Database migrated: Account tree and cached accounts rebuilt');
     }
   }
 
