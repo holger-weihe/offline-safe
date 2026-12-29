@@ -20,6 +20,9 @@ Key features:
 - Biometric login support via `local_auth`
 - Client certificate login and server certificate pinning
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
+- Search across all vaults, swipe actions and pull to refresh
+- Copied passwords are cleared from the clipboard after 30 seconds
+- Light and dark theme, and a two-pane layout on wide screens
 - Support for Android, iOS, macOS, Windows, and Linux
 
 ## Vaults
@@ -32,6 +35,23 @@ After login, the app opens the **Vaults** screen. It starts empty; tap **Add vau
 Only one Safeguard vault is connected at a time. Opening a different one logs out of the current appliance and asks for a login again, so no session is kept for an appliance you are not using.
 
 Use the pencil next to a vault to rename or delete it. For a Safeguard vault, the same dialog has a **Safeguard Setup** button. Deleting a Safeguard vault removes its setup, certificates and offline cache from the device, not anything on the appliance. If you used an earlier version of the app, your existing Safeguard setup appears as a Safeguard vault named "Safeguard".
+
+## Working with vaults and entries
+
+- **Search**: the field on the Vaults screen searches the entries of all vaults at once. Tap a result to open it. Safeguard vaults are searched in their offline copy, so entries added on the appliance since the last load are found only after the vault is opened again.
+- **Vault status**: each Safeguard vault in the list shows its address and how old its offline copy is. The vault you are logged in to is marked **Connected**. Inside a Safeguard vault, the row at the top says whether you see **Online** (live data from Safeguard) or **Offline** data, and how old the offline copy is.
+- **Entry details**: tap an entry to open its details. Every field has a copy button, and the password is colour-coded by character type when shown.
+- **Swipe actions**: in an entry list, swipe right to copy the password and swipe left to delete the entry (after a confirmation). For Safeguard entries, deleting works only online and only for entries you may change.
+- **Pull to refresh**: in an online Safeguard vault, pull the list down to load it again from the appliance.
+- **Password strength**: when you change or generate a password, a bar under it shows how strong it is.
+- **Two panes**: on screens at least 840 dp wide, such as tablets or a phone in landscape, the list and the selected entry are shown side by side.
+- **Theme**: the app follows the device's light or dark setting.
+- Press **Back** twice on the Vaults screen to leave the app.
+
+### Password safety
+
+- A copied password is removed from the clipboard after 30 seconds, and straight away when you log out. On Android it is marked as sensitive, so Android 13 and later do not show it in the clipboard preview. On iOS the clipboard is cleared only while the app is open.
+- A shown password hides itself again after 30 seconds, and whenever the app goes to the background.
 
 ## Logging in to Safeguard
 
@@ -145,3 +165,4 @@ Main dependencies used by the app:
 | <div align="center"><img src="assets/OfflineListView.png" width="180" alt="Vault, list view (offline)" /><br/>Vault, list view (offline)</div> | <div align="center"><img src="assets/AccountDetails.png" width="180" alt="Entry details" /><br/>Entry details</div> | <div align="center"><img src="assets/EditEntry.png" width="180" alt="Edit entry with password generator" /><br/>Edit entry with password generator</div> |
 | <div align="center"><img src="assets/ShareEntry.png" width="180" alt="Share entry" /><br/>Share entry</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="Safeguard Setup" /><br/>Safeguard Setup</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="Certificate login setup" /><br/>Certificate login setup</div> |
 | <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="Password login setup" /><br/>Password login setup</div> | <div align="center"><img src="assets/BrowserLoginSetup.png" width="180" alt="Browser login setup" /><br/>Browser login setup</div> | <div align="center"><img src="assets/AccountManagement.png" width="180" alt="User management" /><br/>User management</div> |
+| <div align="center"><img src="assets/DarkMode.png" width="180" alt="Entry details in the dark theme" /><br/>Dark theme</div> | | |
