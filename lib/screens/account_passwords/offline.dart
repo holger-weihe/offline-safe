@@ -80,6 +80,15 @@ extension _VaultOffline on _AccountPasswordsScreenState {
       // API calls should only occur when user explicitly switches to online mode or logs in
       if (cachedAccounts.isEmpty && treeNodes.isEmpty) {
         appLog('[OFFLINE] ⚠️ No offline cache initialized (empty tree nodes and no cached accounts)');
+        // A new vault has nothing to show offline: go online once to load it
+        // from the appliance and save the offline copy.
+        if (!_autoSyncTried) {
+          _autoSyncTried = true;
+          appLog('[OFFLINE] No offline copy yet, switching to online to sync');
+          _setState(() => _isLoading = false);
+          unawaited(_toggleOfflineMode(false));
+          return;
+        }
         throw Exception(
           'Offline cache is not yet initialized.\n\nTo use offline mode, first switch to online mode to sync and cache your passwords and account data.',
         );

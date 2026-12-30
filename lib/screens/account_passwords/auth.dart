@@ -27,14 +27,14 @@ extension _VaultAuth on _AccountPasswordsScreenState {
           throw LoginCancelledException();
         }
         appLog('[AUTH_FALLBACK] Step 2: Attempting browser login...');
-        final token = await _safeguardService.authenticateWithBrowser(
+        final token = await AppLock.away(() => _safeguardService.authenticateWithBrowser(
           openBrowser: openLoginBrowser,
           closeBrowser: closeLoginBrowser,
           rstsProviderId: config.authenticationRstsProviderId,
           loginHint: config.authenticationUsername,
           returnedToApp: loginBrowserReturns(),
           untilInForeground: appInForeground,
-        );
+        ));
         appLog('[AUTH_FALLBACK] ✅ Browser login successful');
         return token;
       }

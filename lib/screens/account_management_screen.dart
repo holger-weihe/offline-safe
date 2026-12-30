@@ -12,6 +12,7 @@ import '../services/biometric_auth_service.dart';
 import '../services/avatar_service.dart';
 import '../services/data_encryption_service.dart';
 import '../services/local_vault_store.dart';
+import '../services/app_lock.dart';
 import '../utils/storage_scope.dart';
 import 'change_password_screen.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
@@ -46,6 +47,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   bool _isLoading = true;
   bool _isDeleting = false;
   bool _isTogglingBiometric = false;
+  int _idleMinutes = AppLock.idleMinutes;
   String? _errorMessage;
   String? _avatarBase64;
   /// Avatars of the other registered users, by username, for the list.
@@ -57,6 +59,17 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     _initializeServices();
     _loadUsers();
     _loadAvatar();
+    _loadIdleMinutes();
+  }
+
+  Future<void> _loadIdleMinutes() async {
+    final minutes = await IdleLockStore().load(widget.currentUsername);
+    if (mounted) setState(() => _idleMinutes = minutes);
+  }
+
+  Future<void> _saveIdleMinutes(int minutes) async {
+    AppLock.idleMinutes = minutes;
+    await IdleLockStore().save(widget.currentUsername, minutes);
   }
 
   void _initializeServices() {
@@ -223,14 +236,14 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   Future<void> _pickAvatar() async {
     try {
       final ImagePicker picker = ImagePicker();
-      final XFile? image = await picker.pickImage(
+      final XFile? image = await AppLock.away(() => picker.pickImage(
         source: ImageSource.gallery,
         // Scale down and recompress: the largest avatar is 100 dp wide, so
         // this is enough for any screen density and keeps storage small.
         maxWidth: AvatarService.maxDimension,
         maxHeight: AvatarService.maxDimension,
         imageQuality: AvatarService.jpegQuality,
-      );
+      ));
 
       if (image != null) {
         await _avatarService.saveAvatar(widget.currentUsername, image.path);
@@ -327,6 +340,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         await _certificateService.deleteCertificates(username: username);
         await _configManager.deleteConfig(username: username);
         await VaultTypeStore().delete(username);
+        await IdleLockStore().delete(username);
         for (final scope in otherScopes) {
           await _certificateService.deleteCertificates(username: scope);
           await _configManager.deleteConfig(username: scope);
@@ -340,13 +354,16 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             const SnackBar(content: Text('User deleted successfully')),
           );
 
+          // Deleted their own user: leave User Management for the login
+          // screen, like Switch User does.
+          if (username == widget.currentUsername) {
+            Navigator.of(context).popUntil((route) => route.isFirst);
+            widget.onLogout();
+            return;
+          }
+
           // Reload users list
           await _loadUsers();
-
-          // If deleted current user, logout
-          if (username == widget.currentUsername) {
-            widget.onLogout();
-          }
         }
       } else {
         setState(() {
@@ -589,6 +606,34 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                   activeThumbColor: Colors.green,
                                 ),
                               ],
+                            ),
+                            const SizedBox(height: 12),
+                            // Idle lock
+                            Row(
+                              children: [
+                                const Icon(Icons.lock_clock),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    'Lock after $_idleMinutes '
+                                    '${_idleMinutes == 1 ? 'minute' : 'minutes'} without use',
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Slider(
+                              value: _idleMinutes.toDouble(),
+                              min: AppLock.minMinutes.toDouble(),
+                              max: AppLock.maxMinutes.toDouble(),
+                              divisions: AppLock.maxMinutes - AppLock.minMinutes,
+                              label: '$_idleMinutes min',
+                              semanticFormatterCallback: (v) => v.round() == 1 ? '1 minute' : '${v.round()} minutes',
+                              onChanged: (v) => setState(() => _idleMinutes = v.round()),
+                              onChangeEnd: (v) => _saveIdleMinutes(v.round()),
+                            ),
+                            Text(
+                              'The app also locks when it has been in the background for more than 30 seconds.',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                             const SizedBox(height: 12),
                             ElevatedButton(

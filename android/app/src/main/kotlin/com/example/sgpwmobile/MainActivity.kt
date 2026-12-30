@@ -45,6 +45,9 @@ class MainActivity : FlutterFragmentActivity() {
         // Password copies that are marked sensitive and cleared again
         ClipboardChannelHandler(this).setupChannel(flutterEngine)
 
+        // Fast PBKDF2 for login, the data key and backups
+        KdfChannelHandler().setupChannel(flutterEngine)
+
         // Setup biometric method channel
         setupBiometricChannel(flutterEngine)
     }

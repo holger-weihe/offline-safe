@@ -42,6 +42,12 @@ class AvatarService {
     }
   }
 
+  /// Save an avatar that is already base64 encoded, for restoring a backup.
+  Future<void> saveAvatarBase64(String username, String base64String) async {
+    base64Decode(base64String); // Throws if it isn't base64
+    await _secureStorage.write(key: _getAvatarKey(username), value: base64String);
+  }
+
   /// Delete avatar for user
   Future<void> deleteAvatar(String username) async {
     final key = _getAvatarKey(username);

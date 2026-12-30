@@ -22,6 +22,8 @@ Key features:
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
 - Search across all vaults, swipe actions and pull to refresh
 - Copied passwords are cleared from the clipboard after 30 seconds
+- The app locks after a few minutes without use and after time in the background
+- Encrypted, password-protected backup and restore of a user's data
 - Light and dark theme, and a two-pane layout on wide screens
 - Support for Android, iOS, macOS, Windows, and Linux
 
@@ -29,8 +31,8 @@ Key features:
 
 After login, the app opens the **Vaults** screen. It starts empty; tap **Add vault** to create one:
 
-- **Local vault**: a vault kept only on this device. Its entries (name, account name, URL, password and notes, with the password generator) are encrypted with the logged-in user's key. Local vaults are not synced or backed up, and are lost when the app is uninstalled.
-- **Safeguard vault**: turn on **Safeguard vault** to connect to a Safeguard appliance. The app then opens Safeguard Setup for it, and tapping the vault opens its Password Vault. You can add several Safeguard vaults, for example for different appliances or users. Each keeps its own setup, certificates and offline cache.
+- **Local vault**: a vault kept only on this device. Its entries (name, account name, URL, password and notes, with the password generator) are encrypted with the logged-in user's key. Local vaults are not synced. They are lost when the app is uninstalled unless you keep a copy with **Backup and Restore** (see below).
+- **Safeguard vault**: turn on **Safeguard vault** to connect to a Safeguard appliance. The app then opens Safeguard Setup for it, and tapping the vault opens its Password Vault. The vault is kept once its Setup is saved: if you leave Setup without saving, the app asks whether to **Save**, **Keep editing** or **Remove vault**. The first time you open a vault that has no offline copy yet, it goes online and asks for the login to fetch the entries. You can add several Safeguard vaults, for example for different appliances or users. Each keeps its own setup, certificates and offline cache.
 
 Only one Safeguard vault is connected at a time. Opening a different one logs out of the current appliance and asks for a login again, so no session is kept for an appliance you are not using.
 
@@ -52,6 +54,16 @@ Use the pencil next to a vault to rename or delete it. For a Safeguard vault, th
 
 - A copied password is removed from the clipboard after 30 seconds, and straight away when you log out. On Android it is marked as sensitive, so Android 13 and later do not show it in the clipboard preview. On iOS the clipboard is cleared only while the app is open.
 - A shown password hides itself again after 30 seconds, and whenever the app goes to the background.
+- The app locks after a period without use: 5 minutes by default, adjustable from 1 to 30 minutes per user in **User Management**. It also locks when it comes back after more than 30 seconds in the background. Choosing a file, saving a backup, picking an avatar and browser login don't lock it. Locking works like logging out; the login screen has your username filled in and, if fingerprint login is on, asks for your fingerprint straight away. Unsaved input is lost.
+
+### Backup and restore
+
+Open **Backup and Restore** from the menu to save a local user's data in one file, or to bring it back.
+
+- **What a backup holds**: the local vaults with their entries, the Safeguard vaults with their Setup (server address, pinned certificate, login options) and client certificates with their private keys, and the avatar. The offline copies of Safeguard vaults are not included; after a restore, go online once to fetch them again. Safeguard passwords are never stored in a Setup, so they are not in a backup either.
+- **Encryption**: the file (`.osbackup`) is encrypted with AES-256-GCM. The key is derived from a password you choose with PBKDF2-SHA256 and 600,000 iterations, and every backup gets a new random salt and IV. The password needs at least 12 characters and a strong rating, and **Create backup** stays off until it has them and is typed the same way twice. There is no way to open a backup without its password, so keep it safe.
+- **Restore**: choose the file and enter its password. The app checks the password and the file before changing anything, then shows what the backup holds and asks for confirmation. Restoring replaces all of the user's vaults, entries, Safeguard Setups, client certificates and avatar with the backup's. A backup can be restored into any local user, also on another device.
+- **Progress**: creating, checking and restoring a backup show a progress bar with the share done; most of the time goes into deriving the key from the password. The screen can't be left until the work has finished, so it is never cut off halfway.
 
 ## Logging in to Safeguard
 
@@ -60,6 +72,8 @@ In Safeguard Setup, enter the appliance address and choose one or more login met
 - **Certificate Login**: a client certificate and private key, used over mutual TLS.
 - **Password Login**: an authentication provider and username. The app asks for the password at each login and never stores it.
 - **Browser Login**: turn on "Use browser login" to log in on the appliance's own login page in a browser tab, using the OAuth 2.0 authorization code flow with PKCE. This works with every login method the appliance offers, including external identity providers and multi-factor authentication, and the app never sees the password. When it is on, it replaces the password prompt. Use "Log in with browser" to try it.
+
+Setup can only be saved with a server address and at least one fully set up login method: a certificate with its private key, Password Login with a provider and a username, or Browser Login. If something is missing, **Save Configuration** opens one **Setup is incomplete** dialog that lists everything still needed; choose **Complete Setup** to finish it (the cursor goes to the address field if the address is missing), or **Discard** to leave without saving (a new vault is then removed). The authentication provider you chose for Password Login is kept when the app loads the appliance's own provider list, for example after you trust its certificate.
 
 For browser login, the app briefly listens on a random port on the device's loopback address (`localhost`), where the appliance sends the login result. If the appliance uses a self-signed certificate, the browser shows its own certificate warning: trusting the certificate in the app does not apply to the browser. On Android, close the browser tab after the "Login complete" page; on iOS it closes by itself.
 
@@ -165,4 +179,5 @@ Main dependencies used by the app:
 | <div align="center"><img src="assets/OfflineListView.png" width="180" alt="Vault, list view (offline)" /><br/>Vault, list view (offline)</div> | <div align="center"><img src="assets/AccountDetails.png" width="180" alt="Entry details" /><br/>Entry details</div> | <div align="center"><img src="assets/EditEntry.png" width="180" alt="Edit entry with password generator" /><br/>Edit entry with password generator</div> |
 | <div align="center"><img src="assets/ShareEntry.png" width="180" alt="Share entry" /><br/>Share entry</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="Safeguard Setup" /><br/>Safeguard Setup</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="Certificate login setup" /><br/>Certificate login setup</div> |
 | <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="Password login setup" /><br/>Password login setup</div> | <div align="center"><img src="assets/BrowserLoginSetup.png" width="180" alt="Browser login setup" /><br/>Browser login setup</div> | <div align="center"><img src="assets/AccountManagement.png" width="180" alt="User management" /><br/>User management</div> |
-| <div align="center"><img src="assets/DarkMode.png" width="180" alt="Entry details in the dark theme" /><br/>Dark theme</div> | | |
+| <div align="center"><img src="assets/DarkMode.png" width="180" alt="Entry details in the dark theme" /><br/>Dark theme</div> | <div align="center"><img src="assets/BackupRestore.png" width="180" alt="Backup and restore" /><br/>Backup and restore</div> | <div align="center"><img src="assets/SaveSetupPrompt.png" width="180" alt="Leaving an unsaved Safeguard Setup" /><br/>Leaving an unsaved Setup</div> |
+| <div align="center"><img src="assets/SetupIncomplete.png" width="180" alt="Saving an incomplete Safeguard Setup" /><br/>Incomplete Setup</div> | <div align="center"><img src="assets/BackupProgress.png" width="180" alt="Backup in progress" /><br/>Backup in progress</div> | |

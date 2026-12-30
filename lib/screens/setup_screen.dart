@@ -11,6 +11,7 @@ import '../services/configuration_manager.dart';
 import '../services/login_errors.dart';
 import '../services/safeguard_service.dart';
 import '../services/tls_trust.dart';
+import '../services/app_lock.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 import 'package:sgpwmobile/utils/server_address.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
@@ -20,6 +21,11 @@ import '../utils/status_colors.dart';
 class SetupScreen extends StatefulWidget {
   final ConfigurationManager configManager;
   final VoidCallback onConfigSaved;
+
+  /// Called when the user chooses to discard this Setup instead of
+  /// finishing a login method. The parent leaves Setup and drops the
+  /// unsaved changes (or the new vault).
+  final VoidCallback? onDiscard;
   final ValueChanged<AuthToken?>? onSessionToken; // Callback to pass token to parent
   final String? currentUsername;
   final User? currentUser;
@@ -32,6 +38,7 @@ class SetupScreen extends StatefulWidget {
     super.key,
     required this.configManager,
     required this.onConfigSaved,
+    this.onDiscard,
     this.onSessionToken,
     this.currentUsername,
     this.currentUser,
@@ -42,11 +49,16 @@ class SetupScreen extends StatefulWidget {
   });
 
   @override
-  State<SetupScreen> createState() => _SetupScreenState();
+  State<SetupScreen> createState() => SetupScreenState();
 }
 
-class _SetupScreenState extends State<SetupScreen> {
+class SetupScreenState extends State<SetupScreen> {
+  /// Saves the Setup as the Save Configuration button does. Returns false
+  /// if it could not be saved; the reason is shown on the screen.
+  Future<bool> save() => _saveConfiguration();
+
   final _serverAddressController = TextEditingController();
+  final _addressFocus = FocusNode();
   final _passwordLoginUsernameController = TextEditingController();
   final _passwordLoginPasswordController = TextEditingController();
   
@@ -151,6 +163,7 @@ class _SetupScreenState extends State<SetupScreen> {
   void dispose() {
     _providerDebounceTimer?.cancel();
     _serverAddressController.dispose();
+    _addressFocus.dispose();
     _passwordLoginUsernameController.dispose();
     _passwordLoginPasswordController.dispose();
     super.dispose();
@@ -208,10 +221,10 @@ class _SetupScreenState extends State<SetupScreen> {
   /// one file), or a PEM file, which may also contain the private key.
   Future<void> _pickCertificate() async {
     try {
-      final result = await FilePicker.pickFiles(
+      final result = await AppLock.away(() => FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: [...CertificateService.pkcs12Extensions, 'pem', 'crt', 'cer'],
-      );
+      ));
 
       if (result != null && result.files.isNotEmpty) {
         final file = result.files.first;
@@ -291,10 +304,10 @@ class _SetupScreenState extends State<SetupScreen> {
 
   Future<void> _pickPrivateKey() async {
     try {
-      final result = await FilePicker.pickFiles(
+      final result = await AppLock.away(() => FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pem', 'key'],
-      );
+      ));
 
       if (result != null && result.files.isNotEmpty) {
         final file = result.files.first;
@@ -424,9 +437,29 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  Future<void> _saveConfiguration() async {
-    final serverAddress = _requireAddress();
-    if (serverAddress == null) return;
+  Future<bool> _saveConfiguration() async {
+    // Everything that is missing (address, login method) is listed in one
+    // dialog instead of as errors on the screen.
+    String? normalized;
+    String? addressProblem;
+    try {
+      normalized = ServerAddress.normalize(_serverAddressController.text);
+    } on FormatException catch (e) {
+      addressProblem = e.message;
+    }
+    final problems = [
+      if (addressProblem != null) 'Server address: $addressProblem',
+      ..._loginProblems(),
+    ];
+    if (problems.isNotEmpty) {
+      setState(() {
+        _errorMessage = null;
+        _addressError = null;
+      });
+      await _showIncompleteSetup(problems, focusAddress: addressProblem != null);
+      return false;
+    }
+    final serverAddress = normalized!;
 
     setState(() => _isLoading = true);
 
@@ -488,11 +521,13 @@ class _SetupScreenState extends State<SetupScreen> {
       }
 
       widget.onConfigSaved();
+      return true;
     } catch (e) {
       setState(() {
         _errorMessage = 'Failed to save configuration: $e';
         _isLoading = false;
       });
+      return false;
     }
   }
 
@@ -578,22 +613,36 @@ class _SetupScreenState extends State<SetupScreen> {
             },
           ];
         }
+        // Keep the selection when the list changes, e.g. from the built-in
+        // "local" entry to the appliance's "Local" after trusting its
+        // certificate: match by provider id, then by name ignoring case.
+        final previous = _selectedAuthProvider;
+        final match = previous == null
+            ? null
+            : matchAuthProvider(providers, previous, _selectedProviderData, _savedRstsProviderId);
         setState(() {
           _authenticationProviders = providers;
           appLog('[PROVIDERS] Updated UI with ${_authenticationProviders.length} providers');
-          // Keep existing selection if it's still valid
-          if (_selectedAuthProvider != null && !providers.any((p) => p['Name'] == _selectedAuthProvider)) {
+          if (previous != null && match == null) {
             _selectedAuthProvider = null;
             _selectedProviderData = null;
-          } else if (_selectedAuthProvider != null) {
-            // Update the provider data for the selected provider
-            _selectedProviderData = providers.firstWhere(
-              (p) => p['Name'] == _selectedAuthProvider,
-              orElse: () => {},
-            );
+          } else if (match != null) {
+            _selectedAuthProvider = match['Name'] as String?;
+            _selectedProviderData = match;
           }
           _errorMessage = null;
         });
+        if (previous != null && match == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'The authentication provider "$previous" is not on this appliance. '
+                'Choose one under Password Login.',
+              ),
+              duration: const Duration(seconds: 5),
+            ),
+          );
+        }
       }
     } catch (e) {
       appLog('[PROVIDERS] ✗ Unexpected error in _loadAuthenticationProviders: $e');
@@ -711,7 +760,7 @@ class _SetupScreenState extends State<SetupScreen> {
           _savedRstsProviderId;
       final loginHint = _passwordLoginUsernameController.text.trim();
 
-      final authToken = await safeguardService.authenticateWithBrowser(
+      final authToken = await AppLock.away(() => safeguardService.authenticateWithBrowser(
         openBrowser: openLoginBrowser,
         closeBrowser: closeLoginBrowser,
         rstsProviderId: _selectedAuthProvider != null ? rstsProviderId : null,
@@ -719,7 +768,7 @@ class _SetupScreenState extends State<SetupScreen> {
         returnedToApp: loginBrowserReturns(),
         untilInForeground: appInForeground,
         cancel: cancel.future,
-      );
+      ));
 
       _currentAuthToken = authToken;
       widget.safeguardService?.setSessionToken(authToken);
@@ -975,6 +1024,90 @@ class _SetupScreenState extends State<SetupScreen> {
         ),
       );
 
+  /// Whether at least one login method is fully set up: a certificate with
+  /// its private key, a provider and username for Password Login, or
+  /// Browser Login.
+  bool get _hasLoginMethod =>
+      (_certificateContent != null && _privateKeyContent != null) ||
+      (_selectedAuthProvider != null &&
+          _passwordLoginUsernameController.text.trim().isNotEmpty) ||
+      _browserLogin;
+
+  /// What is missing for logging in, one line each; empty when at least one
+  /// login method is fully set up and nothing is half done in a way that
+  /// would break it.
+  List<String> _loginProblems() {
+    final user = _passwordLoginUsernameController.text.trim();
+    if (user.isNotEmpty && _selectedAuthProvider == null) {
+      return [
+        'Password Login: choose the authentication provider, or clear the username.',
+      ];
+    }
+    if (_hasLoginMethod) return const [];
+    return [
+      'Login method: set up at least one of Certificate Login (a certificate '
+          'with its private key), Password Login (an authentication provider '
+          'and a username) or Browser Login.',
+      if (_certificateContent != null && _privateKeyContent == null)
+        'Certificate Login: the private key is missing.',
+      if (_selectedAuthProvider != null && user.isEmpty)
+        'Password Login: the username is missing.',
+    ];
+  }
+
+  /// Lists everything that keeps the Setup from being saved, in one place,
+  /// and lets the user finish it or discard it.
+  Future<void> _showIncompleteSetup(List<String> problems, {required bool focusAddress}) async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded),
+        title: const Text('Setup is incomplete'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Before this Setup can be saved:'),
+              const SizedBox(height: 12),
+              for (final problem in problems)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('\u2022  '),
+                      Expanded(child: Text(problem)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          if (widget.onDiscard != null)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, 'discard'),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(dialogContext).colorScheme.error,
+              ),
+              child: const Text('Discard'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'complete'),
+            child: const Text('Complete Setup'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'discard') {
+      widget.onDiscard?.call();
+    } else if (focusAddress) {
+      _addressFocus.requestFocus();
+    }
+  }
+
   /// What each login section holds, shown under its closed header.
   String get _certificateSummary {
     if (_certificateContent != null && _privateKeyContent != null) {
@@ -1081,6 +1214,7 @@ class _SetupScreenState extends State<SetupScreen> {
           const SizedBox(height: 8),
           TextField(
             controller: _serverAddressController,
+            focusNode: _addressFocus,
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               hintText: 'Enter server address (e.g., safeguard.example.com)',
@@ -1233,6 +1367,9 @@ class _SetupScreenState extends State<SetupScreen> {
                       )
                     else
                       DropdownButtonFormField<String>(
+                        // initialValue is only read when the field is created:
+                        // rebuild it when the selection or the list changes.
+                        key: ValueKey('provider-$_selectedAuthProvider-${_authenticationProviders.length}'),
                         initialValue: _selectedAuthProvider,
                         decoration: const InputDecoration(
                           border: OutlineInputBorder(),
@@ -1378,4 +1515,46 @@ class _SetupScreenState extends State<SetupScreen> {
       ),
     );
   }
+}
+
+/// Finds [selected] in a new provider list: the same name, else the same
+/// provider id (RstsProviderId or the end of RstsProviderScope, as the
+/// built-in "local" entry has), else the same name ignoring case.
+@visibleForTesting
+Map<String, dynamic>? matchAuthProvider(
+  List<Map<String, dynamic>> providers,
+  String selected,
+  Map<String, dynamic>? selectedData,
+  String? savedRstsProviderId,
+) {
+  String? idOf(Map<String, dynamic>? p) {
+    if (p == null) return null;
+    final id = p['RstsProviderId'];
+    if (id is String && id.isNotEmpty) return id.toLowerCase();
+    final scope = p['RstsProviderScope'];
+    if (scope is String && scope.contains(':')) {
+      return scope.substring(scope.lastIndexOf(':') + 1).toLowerCase();
+    }
+    return null;
+  }
+
+  for (final p in providers) {
+    if (p['Name'] == selected) return p;
+  }
+  final ids = {
+    idOf(selectedData),
+    savedRstsProviderId?.toLowerCase(),
+  }.whereType<String>().toSet();
+  if (ids.isNotEmpty) {
+    for (final p in providers) {
+      final id = idOf(p);
+      if (id != null && ids.contains(id)) return p;
+    }
+  }
+  final lower = selected.toLowerCase();
+  for (final p in providers) {
+    final name = p['Name'];
+    if (name is String && name.toLowerCase() == lower) return p;
+  }
+  return null;
 }

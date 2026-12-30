@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,10 @@ import 'services/data_encryption_service.dart';
 import 'services/avatar_service.dart';
 import 'screens/authentication_screen.dart';
 import 'screens/account_management_screen.dart';
+import 'screens/backup_screen.dart';
+import 'services/backup_service.dart';
+import 'services/pending_vault_store.dart';
+import 'services/app_lock.dart';
 import 'screens/setup_screen.dart';
 import 'screens/vaults_screen.dart';
 import 'services/local_vault_store.dart';
@@ -46,6 +51,15 @@ class MyApp extends StatelessWidget {
         useMaterial3: true,
       ),
       themeMode: ThemeMode.system,
+      // Any touch anywhere, also on pushed screens and dialogs, counts as use
+      // for the idle lock.
+      builder: (context, child) => Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) => AppLock.activity(),
+        onPointerMove: (_) => AppLock.activity(),
+        onPointerSignal: (_) => AppLock.activity(),
+        child: child,
+      ),
       home: const AppNavigator(),
     );
   }
@@ -58,7 +72,7 @@ class AppNavigator extends StatefulWidget {
   State<AppNavigator> createState() => _AppNavigatorState();
 }
 
-class _AppNavigatorState extends State<AppNavigator> {
+class _AppNavigatorState extends State<AppNavigator> with WidgetsBindingObserver {
   // Authentication services
   late DatabaseService _databaseService;
   late ConfigurationManager _configManager;
@@ -74,6 +88,17 @@ class _AppNavigatorState extends State<AppNavigator> {
   User? _currentUser;
   /// Username to pre-fill on the login screen after "Switch User".
   String? _loginUsername;
+  /// Shown on the login screen after the app locked itself; the login
+  /// screen then also starts the fingerprint prompt.
+  String? _lockNotice;
+  int _lockCount = 0;
+  // Idle lock: checks every few seconds; see [AppLock].
+  Timer? _lockTicker;
+  DateTime? _backgroundSince;
+  bool _backgroundExempt = false;
+  // The lock came while a backup or restore was running.
+  bool _lockWhenFree = false;
+  String? _lastTypedText;
   bool _isInitialized = false;
   bool _safeguardServiceReady = false; // Track if SafeguardService is initialized
   /// Screens in the IndexedStack: 0 Safeguard Setup, 1 Password Vault, 2 Vaults.
@@ -88,7 +113,12 @@ class _AppNavigatorState extends State<AppNavigator> {
   /// Set when a Safeguard vault was opened or created before it was set up:
   /// the first successful Setup save then opens its Password Vault.
   bool _openVaultAfterSetup = false;
+  // A Safeguard vault just created from the Vaults list whose Setup has not
+  // been saved yet. It is removed again if the user leaves Setup without
+  // saving, so no half-made vault stays in the list.
+  LocalVault? _pendingNewVault;
   GlobalKey<State<AccountPasswordsScreen>> _accountPasswordsKey = GlobalKey();
+  GlobalKey<SetupScreenState> _setupKey = GlobalKey();
 
   /// The Safeguard vault whose Setup and Password Vault are shown, and its
   /// storage scope. Only one Safeguard appliance is connected at a time.
@@ -97,6 +127,8 @@ class _AppNavigatorState extends State<AppNavigator> {
 
   /// Bumped to make the Vaults list reload.
   int _vaultsRefresh = 0;
+  // Passed to the vault screen; goes up each time a vault is opened.
+  int _vaultOpenCount = 0;
   String? _avatarBase64;
 
   final Map<int, String> _screenTitles = {
@@ -108,7 +140,95 @@ class _AppNavigatorState extends State<AppNavigator> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_onKey);
+    _lockTicker = Timer.periodic(const Duration(seconds: 5), (_) => _checkIdle());
     _initializeApp();
+  }
+
+  bool _onKey(KeyEvent event) {
+    AppLock.activity();
+    return false;
+  }
+
+  /// Typing on the on-screen keyboard is not a touch the app sees, so a
+  /// change in the focused text field counts as use too.
+  void _noteTyping() {
+    final context = FocusManager.instance.primaryFocus?.context;
+    final text = context?.findAncestorStateOfType<EditableTextState>()?.textEditingValue.text;
+    if (text != null && _lastTypedText != null && text != _lastTypedText) {
+      AppLock.activity();
+    }
+    _lastTypedText = text;
+  }
+
+  void _checkIdle() {
+    if (_currentUser == null) return;
+    if (AppLock.isHeld) return;
+    if (_lockWhenFree) {
+      _lock('after the backup or restore');
+      return;
+    }
+    _noteTyping();
+    if (AppLock.idleExpired(
+      lastActivity: AppLock.lastActivity,
+      now: DateTime.now(),
+      minutes: AppLock.idleMinutes,
+      held: false,
+    )) {
+      _lock('idle');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        if (_backgroundSince == null) {
+          _backgroundSince = DateTime.now();
+          _backgroundExempt = AppLock.isAway;
+        } else if (AppLock.isAway) {
+          _backgroundExempt = true;
+        }
+      case AppLifecycleState.resumed:
+        final since = _backgroundSince;
+        final exempt = _backgroundExempt || AppLock.isAway;
+        _backgroundSince = null;
+        _backgroundExempt = false;
+        if (since != null &&
+            _currentUser != null &&
+            AppLock.lockOnResume(inBackground: DateTime.now().difference(since), exempt: exempt)) {
+          _lock('background');
+        } else {
+          AppLock.activity();
+        }
+      default:
+        break;
+    }
+  }
+
+  /// Locks like a logout, with the username already filled in on the login
+  /// screen. A running backup or restore finishes first.
+  void _lock(String reason) {
+    final user = _currentUser;
+    if (user == null || !mounted) return;
+    if (AppLock.isHeld) {
+      _lockWhenFree = true;
+      return;
+    }
+    _lockWhenFree = false;
+    appLog('[LOCK] Locked: $reason');
+    // Close screens and dialogs opened on top, such as an entry being edited.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _handleLogout();
+    setState(() {
+      _loginUsername = user.username;
+      _lockCount++;
+      _lockNotice = reason == 'idle'
+          ? 'Locked after ${AppLock.idleMinutes} ${AppLock.idleMinutes == 1 ? 'minute' : 'minutes'} without use.'
+          : 'Locked to protect your data. Log in again to continue.';
+    });
   }
 
   Future<void> _initializeApp() async {
@@ -137,11 +257,18 @@ class _AppNavigatorState extends State<AppNavigator> {
   @override
   void dispose() {
     _configManager.removeListener(_onConfigurationChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    _lockTicker?.cancel();
     super.dispose();
   }
 
   Future<void> _onLoginSuccess(User user) async {
+    AppLock.idleMinutes = await IdleLockStore().load(user.username);
+    AppLock.activity();
+    _lockWhenFree = false;
     setState(() {
+      _lockNotice = null;
       _currentUser = user;
       _currentScreenIndex = _vaultsIndex; // The Vaults list comes first
       _openVaultAfterSetup = false;
@@ -165,7 +292,36 @@ class _AppNavigatorState extends State<AppNavigator> {
     } catch (e) {
       appLog('[MAIN] Could not list the existing Safeguard setup as a vault: $e');
     }
+    await _removeNeverSavedVaults(username);
     if (mounted) setState(() => _vaultsRefresh++);
+  }
+
+  /// Removes Safeguard vaults whose Setup was never saved, for example
+  /// because Android ended the app while a file picker was open, or the user
+  /// logged out during Setup.
+  Future<void> _removeNeverSavedVaults(String username) async {
+    final pending = PendingVaultStore();
+    final ids = await pending.load(username);
+    if (ids.isEmpty) return;
+    try {
+      final vaults = await _vaultStore(username).listVaults();
+      for (final id in ids) {
+        final matches = vaults.where((v) => v.id == id && v.isSafeguard);
+        if (matches.isNotEmpty) {
+          final vault = matches.first;
+          final scope = StorageScope.forSafeguardVault(username, vault.id);
+          final saved = await _configManager.storedServerAddress(scope) != null;
+          if (!saved) {
+            appLog('[VAULTS] Removing the never-saved Safeguard vault "${vault.name}"');
+            await _deleteSafeguardData(vault);
+            await _vaultStore(username).deleteVault(vault.id);
+          }
+        }
+        await pending.remove(username, id);
+      }
+    } catch (e) {
+      appLog('[VAULTS] Could not remove never-saved vaults: $e');
+    }
   }
 
   LocalVaultStore _vaultStore(String username) => LocalVaultStore(
@@ -247,6 +403,7 @@ class _AppNavigatorState extends State<AppNavigator> {
       _activeVault = vault;
       _activeScope = scope;
       _accountPasswordsKey = GlobalKey(); // A fresh vault screen for this appliance
+      _setupKey = GlobalKey(); // and a fresh Setup screen
     });
   }
 
@@ -278,7 +435,35 @@ class _AppNavigatorState extends State<AppNavigator> {
       final hasConfig = _configManager.hasConfig;
       _openVaultAfterSetup = !hasConfig;
       _currentScreenIndex = hasConfig ? _passwordVaultIndex : _setupIndex;
+      if (hasConfig) _vaultOpenCount++;
     });
+  }
+
+  Future<void> _openNewSafeguardVault(LocalVault vault) async {
+    _pendingNewVault = vault;
+    // Also remembered on the device, in case the app is ended before the
+    // Setup is saved.
+    if (_currentUser != null) {
+      await PendingVaultStore().add(_currentUser!.username, vault.id);
+    }
+    await _openSafeguardSetup(vault, openVaultAfterSave: true);
+  }
+
+  /// Removes the vault created from the Vaults list if its Setup was never
+  /// saved.
+  Future<void> _discardPendingVault() async {
+    final vault = _pendingNewVault;
+    _pendingNewVault = null;
+    if (vault == null || _currentUser == null) return;
+    if (vault.id == _activeVault?.id && _configManager.hasConfig) return;
+    try {
+      await _deleteSafeguardData(vault);
+      await _vaultStore(_currentUser!.username).deleteVault(vault.id);
+      await PendingVaultStore().remove(_currentUser!.username, vault.id);
+    } catch (e) {
+      appLog('[VAULTS] Could not remove the unsaved vault: $e');
+    }
+    if (mounted) setState(() => _vaultsRefresh++);
   }
 
   Future<void> _openSafeguardSetup(LocalVault vault, {bool openVaultAfterSave = false}) async {
@@ -333,6 +518,7 @@ class _AppNavigatorState extends State<AppNavigator> {
   }
 
   void _handleLogout() {
+    _lockNotice = null;
     // Do not leave a copied password behind for the next user.
     SecureClipboard.clearNow();
 
@@ -421,8 +607,10 @@ class _AppNavigatorState extends State<AppNavigator> {
     // If not logged in, show authentication screen
     if (_currentUser == null) {
       return AuthenticationScreen(
-        key: ValueKey(_loginUsername),
+        key: ValueKey('$_loginUsername-$_lockCount'),
         initialUsername: _loginUsername,
+        notice: _lockNotice,
+        autoBiometric: _lockNotice != null,
         onLoginSuccess: () {
           // Callback when login is successful (no-op, state already updated in _onLoginSuccess)
         },
@@ -496,6 +684,8 @@ class _AppNavigatorState extends State<AppNavigator> {
                   // Trigger rebuild to update avatar in main AppBar
                   setState(() {});
                 });
+              } else if (value == 'backup') {
+                _openBackup();
               } else if (value == 'logout') {
                 _handleLogout();
               }
@@ -542,6 +732,16 @@ class _AppNavigatorState extends State<AppNavigator> {
                       Icon(Icons.person, size: 20),
                       SizedBox(width: 12),
                       Text('User Management'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  value: 'backup',
+                  child: Row(
+                    children: [
+                      Icon(Icons.backup, size: 20),
+                      SizedBox(width: 12),
+                      Text('Backup and Restore'),
                     ],
                   ),
                 ),
@@ -602,11 +802,24 @@ class _AppNavigatorState extends State<AppNavigator> {
             const SizedBox.shrink()
           else
           SetupScreen(
-            key: ValueKey('setup-$scope'),
+            key: _setupKey,
             configManager: _configManager,
+            onDiscard: () {
+              // Drop the unsaved Setup: a new vault is removed, an existing
+              // one is shown from its saved Setup next time.
+              setState(() => _setupKey = GlobalKey());
+              _leaveToVaults();
+            },
             onConfigSaved: () async {
               // Config saved, reload services
               await _reloadSafeguardService();
+              if (_configManager.hasConfig) {
+                _pendingNewVault = null;
+                final saved = _activeVault;
+                if (saved != null && _currentUser != null) {
+                  await PendingVaultStore().remove(_currentUser!.username, saved.id);
+                }
+              }
               if (_openVaultAfterSetup && _configManager.hasConfig && mounted) {
                 setState(() {
                   _openVaultAfterSetup = false;
@@ -648,6 +861,7 @@ class _AppNavigatorState extends State<AppNavigator> {
               username: scope,
             ),
             currentUsername: scope,
+            openCount: _vaultOpenCount,
             onNavigateToScreen: (index) {
               setState(() {
                 _currentScreenIndex = index;
@@ -670,7 +884,7 @@ class _AppNavigatorState extends State<AppNavigator> {
                 StorageScope.forSafeguardVault(_currentUser!.username, vault.id)),
             onOpenSafeguard: _openSafeguard,
             onSafeguardSetup: _openSafeguardSetup,
-            onSafeguardCreated: (vault) => _openSafeguardSetup(vault, openVaultAfterSave: true),
+            onSafeguardCreated: (vault) => _openNewSafeguardVault(vault),
             onDeleteSafeguard: _deleteSafeguardData,
             connectedVaultId: _currentSessionToken != null && !_currentSessionToken!.isExpired
                 ? _activeVault?.id
@@ -688,7 +902,96 @@ class _AppNavigatorState extends State<AppNavigator> {
     );
   }
 
+  void _openBackup() {
+    final username = _currentUser!.username;
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (context) => BackupScreen(
+        username: username,
+        backupService: BackupService(
+          databaseService: _databaseService,
+          encryptionService: _dataEncryptionService,
+          certificateService: _certificateService,
+          configManager: _configManager,
+          avatarService: _avatarService,
+        ),
+        onBeforeRestore: () async {
+          // The restore replaces every Safeguard vault: close the open one
+          _endSafeguardSession();
+          setState(() {
+            _activeVault = null;
+            _activeScope = null;
+            _openVaultAfterSetup = false;
+            _currentScreenIndex = _vaultsIndex;
+          });
+          _configManager.clearCurrentConfig();
+        },
+        onRestored: () async {
+          await _loadMainAvatar();
+          if (mounted) setState(() => _vaultsRefresh++);
+        },
+      ),
+    ));
+  }
+
   void _showVaults() {
+    // Leaving the Setup of a new vault that was never saved: ask first.
+    if (_pendingNewVault != null &&
+        _currentScreenIndex == _setupIndex &&
+        !_configManager.hasConfig) {
+      unawaited(_confirmLeaveNewVault());
+      return;
+    }
+    _leaveToVaults();
+  }
+
+  /// Asks whether to save, keep editing, or remove a new Safeguard vault
+  /// whose Setup has not been saved yet.
+  Future<void> _confirmLeaveNewVault() async {
+    final vault = _pendingNewVault;
+    if (vault == null) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded),
+        title: const Text('Save the Setup?'),
+        content: Text(
+          'The Safeguard vault "${vault.name}" has not been saved yet. '
+          'If you leave Setup without saving, the vault is removed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'remove'),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            child: const Text('Remove vault'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'stay'),
+            child: const Text('Keep editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'save'),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case 'remove':
+        _leaveToVaults();
+      case 'save':
+        // On success the Setup opens the new vault (onConfigSaved); otherwise
+        // it stays open and shows what is missing.
+        await _setupKey.currentState?.save();
+      default:
+        break; // Keep editing
+    }
+  }
+
+  void _leaveToVaults() {
+    if (_pendingNewVault != null) unawaited(_discardPendingVault());
     setState(() {
       _openVaultAfterSetup = false;
       _currentScreenIndex = _vaultsIndex;
