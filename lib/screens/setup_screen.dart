@@ -20,6 +20,11 @@ import '../utils/status_colors.dart';
 class SetupScreen extends StatefulWidget {
   final ConfigurationManager configManager;
   final VoidCallback onConfigSaved;
+
+  /// Called when the user chooses to discard this Setup instead of
+  /// finishing a login method. The parent leaves Setup and drops the
+  /// unsaved changes (or the new vault).
+  final VoidCallback? onDiscard;
   final ValueChanged<AuthToken?>? onSessionToken; // Callback to pass token to parent
   final String? currentUsername;
   final User? currentUser;
@@ -32,6 +37,7 @@ class SetupScreen extends StatefulWidget {
     super.key,
     required this.configManager,
     required this.onConfigSaved,
+    this.onDiscard,
     this.onSessionToken,
     this.currentUsername,
     this.currentUser,
@@ -443,6 +449,12 @@ class SetupScreenState extends State<SetupScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text(message), duration: Duration(seconds: 5)),
       );
+      return false;
+    }
+
+    // Without a login method the vault could never be opened.
+    if (!_hasLoginMethod) {
+      await _warnNoLoginMethod();
       return false;
     }
 
@@ -1008,6 +1020,67 @@ class SetupScreenState extends State<SetupScreen> {
           color: Theme.of(context).colorScheme.onPrimary,
         ),
       );
+
+  /// Whether at least one login method is fully set up: a certificate with
+  /// its private key, a provider and username for Password Login, or
+  /// Browser Login.
+  bool get _hasLoginMethod =>
+      (_certificateContent != null && _privateKeyContent != null) ||
+      (_selectedAuthProvider != null &&
+          _passwordLoginUsernameController.text.trim().isNotEmpty) ||
+      _browserLogin;
+
+  /// Explains that no login method is set up and lets the user finish the
+  /// Setup or discard it.
+  Future<void> _warnNoLoginMethod() async {
+    final certificateHalf =
+        _certificateContent != null && _privateKeyContent == null;
+    final passwordHalf = _selectedAuthProvider != null ||
+        _passwordLoginUsernameController.text.trim().isNotEmpty;
+    final details = <String>[
+      if (certificateHalf) 'Certificate Login is missing its private key.',
+      if (passwordHalf)
+        _selectedAuthProvider == null
+            ? 'Password Login is missing its authentication provider.'
+            : 'Password Login is missing its username.',
+    ];
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded),
+        title: const Text('No login method set up'),
+        content: Text(
+          'This Setup has no way to log in to Safeguard. Set up at least one '
+          'of these:\n\n'
+          '\u2022 Certificate Login: a certificate with its private key\n'
+          '\u2022 Password Login: an authentication provider and a username\n'
+          '\u2022 Browser Login'
+          '${details.isEmpty ? '' : '\n\n${details.join(' ')}'}',
+        ),
+        actions: [
+          if (widget.onDiscard != null)
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, 'discard'),
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(dialogContext).colorScheme.error,
+              ),
+              child: const Text('Discard'),
+            ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'complete'),
+            child: const Text('Complete Setup'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (choice == 'discard') {
+      widget.onDiscard?.call();
+    } else {
+      setState(() => _errorMessage =
+          'Set up Certificate Login, Password Login or Browser Login, then save again.');
+    }
+  }
 
   /// What each login section holds, shown under its closed header.
   String get _certificateSummary {

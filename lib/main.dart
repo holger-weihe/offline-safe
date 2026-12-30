@@ -649,6 +649,12 @@ class _AppNavigatorState extends State<AppNavigator> {
           SetupScreen(
             key: _setupKey,
             configManager: _configManager,
+            onDiscard: () {
+              // Drop the unsaved Setup: a new vault is removed, an existing
+              // one is shown from its saved Setup next time.
+              setState(() => _setupKey = GlobalKey());
+              _leaveToVaults();
+            },
             onConfigSaved: () async {
               // Config saved, reload services
               await _reloadSafeguardService();
