@@ -35,6 +35,13 @@ const int _minIterations = 100000;
 const int _maxIterations = 10000000;
 
 /// A backup could not be created or read. [message] is meant for the user.
+/// Reports how much of a backup, check or restore is done, from 0 to 1.
+typedef BackupProgress = void Function(double fraction);
+
+/// Maps a step's own progress into its share [start]..[end] of the whole.
+BackupProgress? _part(BackupProgress? onProgress, double start, double end) =>
+    onProgress == null ? null : (f) => onProgress(start + (end - start) * f);
+
 class BackupException implements Exception {
   final String message;
   const BackupException(this.message);
@@ -71,18 +78,23 @@ Future<Uint8List> sealBackup(
   Map<String, dynamic> contents,
   String password, {
   int iterations = backupIterations,
+  BackupProgress? onProgress,
 }) async {
   final random = Random.secure();
   final salt = Uint8List.fromList(List.generate(16, (_) => random.nextInt(256)));
   final iv = Uint8List.fromList(List.generate(12, (_) => random.nextInt(256)));
-  final key = await pbkdf2Sha256(password, salt, iterations);
+  final key = await pbkdf2Sha256(password, salt, iterations, onProgress: onProgress);
   final header = _header(iterations, salt, iv);
   final sealed = _gcm(true, key, iv, _aad(header), Uint8List.fromList(utf8.encode(jsonEncode(contents))));
   return Uint8List.fromList(utf8.encode(jsonEncode({...header, 'data': base64.encode(sealed)})));
 }
 
 /// Decrypts a backup file made by [sealBackup].
-Future<Map<String, dynamic>> openBackup(Uint8List bytes, String password) async {
+Future<Map<String, dynamic>> openBackup(
+  Uint8List bytes,
+  String password, {
+  BackupProgress? onProgress,
+}) async {
   final Map<String, dynamic> file;
   try {
     file = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
@@ -108,7 +120,7 @@ Future<Map<String, dynamic>> openBackup(Uint8List bytes, String password) async 
   } catch (_) {
     throw const BackupException('The backup file is damaged.');
   }
-  final key = await pbkdf2Sha256(password, salt, iterations);
+  final key = await pbkdf2Sha256(password, salt, iterations, onProgress: onProgress);
   final Uint8List plain;
   try {
     plain = _gcm(false, key, iv, _aad(_header(iterations, salt, iv)), data);
@@ -350,10 +362,12 @@ class BackupService {
   }
 
   /// Collects [username]'s data. Their data key must be unlocked.
-  Future<BackupContents> collect(String username) async {
+  Future<BackupContents> collect(String username, {BackupProgress? onProgress}) async {
     final store = _store(username);
     final vaults = <BackupVault>[];
-    for (final vault in await store.listVaults()) {
+    final stored = await store.listVaults();
+    for (final vault in stored) {
+      onProgress?.call(vaults.length / (stored.length + 1));
       if (vault.isSafeguard) {
         final scope = _scope(username, vault.id);
         final config = await configManager.readStoredConfig(scope);
@@ -385,6 +399,7 @@ class BackupService {
         ));
       }
     }
+    onProgress?.call(stored.length / (stored.length + 1));
     return BackupContents(
       createdAt: DateTime.now().toUtc(),
       sourceUser: username,
@@ -394,24 +409,35 @@ class BackupService {
   }
 
   /// Creates a backup file of [username]'s data, protected by [password].
-  Future<Uint8List> createBackup(String username, String password) async {
+  Future<Uint8List> createBackup(String username, String password, {BackupProgress? onProgress}) async {
     final problem = validateBackupPassword(password);
     if (problem != null) throw BackupException(problem);
-    return sealBackup((await collect(username)).toJson(), password);
+    // Most of the time goes into deriving the key from the password.
+    final contents = await collect(username, onProgress: _part(onProgress, 0, 0.15));
+    final bytes = await sealBackup(contents.toJson(), password, onProgress: _part(onProgress, 0.15, 0.98));
+    onProgress?.call(1);
+    return bytes;
   }
 
   /// Decrypts and checks a backup file without changing anything.
-  Future<BackupContents> readBackup(Uint8List bytes, String password) async =>
-      BackupContents.fromJson(await openBackup(bytes, password));
+  Future<BackupContents> readBackup(Uint8List bytes, String password, {BackupProgress? onProgress}) async {
+    final json = await openBackup(bytes, password, onProgress: _part(onProgress, 0, 0.95));
+    final contents = BackupContents.fromJson(json);
+    onProgress?.call(1);
+    return contents;
+  }
 
   /// Replaces [username]'s vaults, entries, Safeguard Setups, client
   /// certificates and avatar with [contents]. Their data key must be
   /// unlocked. End any Safeguard session first.
-  Future<void> restore(String username, BackupContents contents) async {
+  Future<void> restore(String username, BackupContents contents, {BackupProgress? onProgress}) async {
     final store = _store(username);
 
-    // Encrypt every entry with this user's key before anything is changed
+    // Encrypt every entry with this user's key before anything is changed:
+    // the first 70 %.
     final entryRows = <Map<String, Object?>>[];
+    final entryCount = contents.entryCount;
+    onProgress?.call(0);
     for (final vault in contents.vaults) {
       for (final e in vault.entries) {
         entryRows.add({
@@ -421,8 +447,10 @@ class BackupService {
           'created_at': e.createdAt.toUtc().toIso8601String(),
           'updated_at': e.updatedAt.toUtc().toIso8601String(),
         });
+        onProgress?.call(0.7 * entryRows.length / entryCount);
       }
     }
+    onProgress?.call(0.7);
 
     // Remove what this device stores for the current Safeguard vaults
     for (final vault in await store.listVaults()) {
@@ -433,6 +461,7 @@ class BackupService {
       await vaultTypeStore.delete(scope);
       await databaseService.deleteScopeData(scope);
     }
+    onProgress?.call(0.8);
 
     final db = await databaseService.getDatabase(username);
     await db.transaction((txn) async {
@@ -450,6 +479,7 @@ class BackupService {
         await txn.insert(DatabaseService.localVaultEntriesTable, row);
       }
     });
+    onProgress?.call(0.9);
 
     for (final vault in contents.vaults) {
       final safeguard = vault.safeguard;
@@ -474,5 +504,6 @@ class BackupService {
     } else {
       await avatarService.deleteAvatar(username);
     }
+    onProgress?.call(1);
   }
 }

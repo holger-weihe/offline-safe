@@ -77,6 +77,20 @@ void main() {
       expect(a['iv'], isNot(b['iv']));
     });
 
+    test('reports rising progress up to 100 % while sealing and opening', () async {
+      final sealing = <double>[];
+      final bytes = await sealBackup({'x': 1}, _password, iterations: _iterations, onProgress: sealing.add);
+      final opening = <double>[];
+      expect(await openBackup(bytes, _password, onProgress: opening.add), {'x': 1});
+      for (final seen in [sealing, opening]) {
+        expect(seen, isNotEmpty);
+        expect(seen.last, 1.0);
+        for (var i = 1; i < seen.length; i++) {
+          expect(seen[i], greaterThan(seen[i - 1]));
+        }
+      }
+    });
+
     test('a new backup uses 600,000 iterations by default', () {
       expect(backupIterations, 600000);
     });

@@ -45,6 +45,9 @@ class _BackupScreenState extends State<BackupScreen> {
   bool _showRestorePassword = false;
   bool _busy = false;
   String? _busyText;
+  /// How much of the running backup, check or restore is done, 0 to 1; null
+  /// when there is nothing to measure, such as while the save dialog is open.
+  double? _progress;
   String? _backupError;
   String? _restoreError;
   String? _restoreFileName;
@@ -67,6 +70,24 @@ class _BackupScreenState extends State<BackupScreen> {
     ));
   }
 
+  /// Shows [fraction] in the progress bar; never goes back.
+  void _setProgress(double fraction) {
+    if (!mounted) return;
+    final current = _progress;
+    if (current != null && fraction <= current) return;
+    setState(() => _progress = fraction);
+  }
+
+  /// The backup password is long and strong enough and repeated correctly.
+  bool get _canCreateBackup =>
+      !_busy &&
+      validateBackupPassword(_backupPassword.text) == null &&
+      _backupPassword.text == _backupConfirm.text;
+
+  /// The repeated password can no longer match by typing on.
+  bool get _confirmMismatch =>
+      _backupConfirm.text.isNotEmpty && !_backupPassword.text.startsWith(_backupConfirm.text);
+
   Future<void> _createBackup() async {
     final password = _backupPassword.text;
     final problem = validateBackupPassword(password);
@@ -83,12 +104,20 @@ class _BackupScreenState extends State<BackupScreen> {
       _backupError = null;
       _busy = true;
       _busyText = 'Encrypting the backup...';
+      _progress = 0;
     });
     try {
-      final bytes = await AppLock.busy(() => widget.backupService.createBackup(widget.username, password));
+      final bytes = await AppLock.busy(
+        () => widget.backupService.createBackup(widget.username, password, onProgress: _setProgress),
+      );
       final stamp = DateFormat('yyyy-MM-dd-HHmm').format(DateTime.now());
       final fileName = 'offline-safe-${widget.username}-$stamp.$backupFileExtension';
-      if (mounted) setState(() => _busyText = 'Choose where to save the backup...');
+      if (mounted) {
+        setState(() {
+          _busyText = 'Choose where to save the backup...';
+          _progress = null;
+        });
+      }
       final path = await AppLock.away(() => FilePicker.saveFile(
         dialogTitle: 'Save backup',
         fileName: fileName,
@@ -111,7 +140,12 @@ class _BackupScreenState extends State<BackupScreen> {
       appLog('[BACKUP] Creating the backup failed: ${e.runtimeType}');
       _snack('The backup could not be created.', error: true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -139,14 +173,18 @@ class _BackupScreenState extends State<BackupScreen> {
       _restoreError = null;
       _busy = true;
       _busyText = 'Checking the backup...';
+      _progress = 0;
     });
     BackupContents contents;
     try {
-      contents = await AppLock.busy(() => widget.backupService.readBackup(bytes, _restorePassword.text));
+      contents = await AppLock.busy(
+        () => widget.backupService.readBackup(bytes, _restorePassword.text, onProgress: _setProgress),
+      );
     } on BackupException catch (e) {
       setState(() {
         _restoreError = e.message;
         _busy = false;
+        _progress = null;
       });
       return;
     } catch (e) {
@@ -154,10 +192,14 @@ class _BackupScreenState extends State<BackupScreen> {
       setState(() {
         _restoreError = 'The backup file is damaged.';
         _busy = false;
+        _progress = null;
       });
       return;
     }
-    setState(() => _busy = false);
+    setState(() {
+      _busy = false;
+      _progress = null;
+    });
     if (!mounted) return;
 
     final confirmed = await showDialog<bool>(
@@ -183,11 +225,12 @@ class _BackupScreenState extends State<BackupScreen> {
     setState(() {
       _busy = true;
       _busyText = 'Restoring...';
+      _progress = 0;
     });
     try {
       await AppLock.busy(() async {
         await widget.onBeforeRestore();
-        await widget.backupService.restore(widget.username, contents);
+        await widget.backupService.restore(widget.username, contents, onProgress: _setProgress);
       });
       widget.onRestored();
       _restorePassword.clear();
@@ -201,7 +244,12 @@ class _BackupScreenState extends State<BackupScreen> {
       widget.onRestored();
       _snack('The backup could not be restored completely.', error: true);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _progress = null;
+        });
+      }
     }
   }
 
@@ -225,6 +273,7 @@ class _BackupScreenState extends State<BackupScreen> {
     required bool visible,
     required VoidCallback onToggle,
     ValueChanged<String>? onChanged,
+    String? errorText,
   }) {
     return TextField(
       controller: controller,
@@ -235,6 +284,7 @@ class _BackupScreenState extends State<BackupScreen> {
       onChanged: onChanged,
       decoration: InputDecoration(
         labelText: label,
+        errorText: errorText,
         border: const OutlineInputBorder(),
         prefixIcon: const Icon(Icons.key),
         suffixIcon: IconButton(
@@ -319,7 +369,17 @@ class _BackupScreenState extends State<BackupScreen> {
                       visible: _showBackupPassword,
                       onToggle: () => setState(() => _showBackupPassword = !_showBackupPassword),
                       onChanged: (_) => setState(() => _backupError = null),
+                      errorText: _confirmMismatch ? 'The passwords do not match.' : null,
                     ),
+                    // Long enough but too easy to guess: say why Create backup stays off.
+                    if (_backupPassword.text.length >= minBackupPasswordLength &&
+                        validateBackupPassword(_backupPassword.text) != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        validateBackupPassword(_backupPassword.text)!,
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.error),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     Text(
                       'At least $minBackupPasswordLength characters. There is no way to restore '
@@ -332,7 +392,7 @@ class _BackupScreenState extends State<BackupScreen> {
                     ],
                     const SizedBox(height: 16),
                     FilledButton.icon(
-                      onPressed: _busy ? null : _createBackup,
+                      onPressed: _canCreateBackup ? _createBackup : null,
                       icon: const Icon(Icons.save_alt),
                       label: const Text('Create backup'),
                     ),
@@ -392,6 +452,15 @@ class _BackupScreenState extends State<BackupScreen> {
                           const CircularProgressIndicator(),
                           const SizedBox(height: 16),
                           Text(_busyText ?? ''),
+                          if (_progress != null) ...[
+                            const SizedBox(height: 16),
+                            SizedBox(
+                              width: 220,
+                              child: LinearProgressIndicator(value: _progress),
+                            ),
+                            const SizedBox(height: 8),
+                            Text('${(_progress! * 100).floor()} %'),
+                          ],
                         ]),
                       ),
                     ),
