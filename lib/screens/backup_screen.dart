@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../models/local_vault.dart';
 import '../services/backup_service.dart';
+import '../services/app_lock.dart';
 import '../utils/app_log.dart';
 import '../utils/status_colors.dart';
 import '../widgets/edit_account_screen.dart' show PasswordStrengthBar;
@@ -84,15 +85,15 @@ class _BackupScreenState extends State<BackupScreen> {
       _busyText = 'Encrypting the backup...';
     });
     try {
-      final bytes = await widget.backupService.createBackup(widget.username, password);
+      final bytes = await AppLock.busy(() => widget.backupService.createBackup(widget.username, password));
       final stamp = DateFormat('yyyy-MM-dd-HHmm').format(DateTime.now());
       final fileName = 'offline-safe-${widget.username}-$stamp.$backupFileExtension';
       if (mounted) setState(() => _busyText = 'Choose where to save the backup...');
-      final path = await FilePicker.saveFile(
+      final path = await AppLock.away(() => FilePicker.saveFile(
         dialogTitle: 'Save backup',
         fileName: fileName,
         bytes: bytes,
-      );
+      ));
       if (path == null) {
         _snack('The backup was not saved.');
         return;
@@ -116,7 +117,7 @@ class _BackupScreenState extends State<BackupScreen> {
 
   Future<void> _chooseFile() async {
     try {
-      final result = await FilePicker.pickFiles(withData: true);
+      final result = await AppLock.away(() => FilePicker.pickFiles(withData: true));
       final file = result?.files.single;
       if (file == null || file.bytes == null) return;
       setState(() {
@@ -141,7 +142,7 @@ class _BackupScreenState extends State<BackupScreen> {
     });
     BackupContents contents;
     try {
-      contents = await widget.backupService.readBackup(bytes, _restorePassword.text);
+      contents = await AppLock.busy(() => widget.backupService.readBackup(bytes, _restorePassword.text));
     } on BackupException catch (e) {
       setState(() {
         _restoreError = e.message;
@@ -184,8 +185,10 @@ class _BackupScreenState extends State<BackupScreen> {
       _busyText = 'Restoring...';
     });
     try {
-      await widget.onBeforeRestore();
-      await widget.backupService.restore(widget.username, contents);
+      await AppLock.busy(() async {
+        await widget.onBeforeRestore();
+        await widget.backupService.restore(widget.username, contents);
+      });
       widget.onRestored();
       _restorePassword.clear();
       setState(() {

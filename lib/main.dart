@@ -15,6 +15,7 @@ import 'screens/account_management_screen.dart';
 import 'screens/backup_screen.dart';
 import 'services/backup_service.dart';
 import 'services/pending_vault_store.dart';
+import 'services/app_lock.dart';
 import 'screens/setup_screen.dart';
 import 'screens/vaults_screen.dart';
 import 'services/local_vault_store.dart';
@@ -50,6 +51,15 @@ class MyApp extends StatelessWidget {
         useMaterial3: true,
       ),
       themeMode: ThemeMode.system,
+      // Any touch anywhere, also on pushed screens and dialogs, counts as use
+      // for the idle lock.
+      builder: (context, child) => Listener(
+        behavior: HitTestBehavior.translucent,
+        onPointerDown: (_) => AppLock.activity(),
+        onPointerMove: (_) => AppLock.activity(),
+        onPointerSignal: (_) => AppLock.activity(),
+        child: child,
+      ),
       home: const AppNavigator(),
     );
   }
@@ -62,7 +72,7 @@ class AppNavigator extends StatefulWidget {
   State<AppNavigator> createState() => _AppNavigatorState();
 }
 
-class _AppNavigatorState extends State<AppNavigator> {
+class _AppNavigatorState extends State<AppNavigator> with WidgetsBindingObserver {
   // Authentication services
   late DatabaseService _databaseService;
   late ConfigurationManager _configManager;
@@ -78,6 +88,17 @@ class _AppNavigatorState extends State<AppNavigator> {
   User? _currentUser;
   /// Username to pre-fill on the login screen after "Switch User".
   String? _loginUsername;
+  /// Shown on the login screen after the app locked itself; the login
+  /// screen then also starts the fingerprint prompt.
+  String? _lockNotice;
+  int _lockCount = 0;
+  // Idle lock: checks every few seconds; see [AppLock].
+  Timer? _lockTicker;
+  DateTime? _backgroundSince;
+  bool _backgroundExempt = false;
+  // The lock came while a backup or restore was running.
+  bool _lockWhenFree = false;
+  String? _lastTypedText;
   bool _isInitialized = false;
   bool _safeguardServiceReady = false; // Track if SafeguardService is initialized
   /// Screens in the IndexedStack: 0 Safeguard Setup, 1 Password Vault, 2 Vaults.
@@ -119,7 +140,95 @@ class _AppNavigatorState extends State<AppNavigator> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(_onKey);
+    _lockTicker = Timer.periodic(const Duration(seconds: 5), (_) => _checkIdle());
     _initializeApp();
+  }
+
+  bool _onKey(KeyEvent event) {
+    AppLock.activity();
+    return false;
+  }
+
+  /// Typing on the on-screen keyboard is not a touch the app sees, so a
+  /// change in the focused text field counts as use too.
+  void _noteTyping() {
+    final context = FocusManager.instance.primaryFocus?.context;
+    final text = context?.findAncestorStateOfType<EditableTextState>()?.textEditingValue.text;
+    if (text != null && _lastTypedText != null && text != _lastTypedText) {
+      AppLock.activity();
+    }
+    _lastTypedText = text;
+  }
+
+  void _checkIdle() {
+    if (_currentUser == null) return;
+    if (AppLock.isHeld) return;
+    if (_lockWhenFree) {
+      _lock('after the backup or restore');
+      return;
+    }
+    _noteTyping();
+    if (AppLock.idleExpired(
+      lastActivity: AppLock.lastActivity,
+      now: DateTime.now(),
+      minutes: AppLock.idleMinutes,
+      held: false,
+    )) {
+      _lock('idle');
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+        if (_backgroundSince == null) {
+          _backgroundSince = DateTime.now();
+          _backgroundExempt = AppLock.isAway;
+        } else if (AppLock.isAway) {
+          _backgroundExempt = true;
+        }
+      case AppLifecycleState.resumed:
+        final since = _backgroundSince;
+        final exempt = _backgroundExempt || AppLock.isAway;
+        _backgroundSince = null;
+        _backgroundExempt = false;
+        if (since != null &&
+            _currentUser != null &&
+            AppLock.lockOnResume(inBackground: DateTime.now().difference(since), exempt: exempt)) {
+          _lock('background');
+        } else {
+          AppLock.activity();
+        }
+      default:
+        break;
+    }
+  }
+
+  /// Locks like a logout, with the username already filled in on the login
+  /// screen. A running backup or restore finishes first.
+  void _lock(String reason) {
+    final user = _currentUser;
+    if (user == null || !mounted) return;
+    if (AppLock.isHeld) {
+      _lockWhenFree = true;
+      return;
+    }
+    _lockWhenFree = false;
+    appLog('[LOCK] Locked: $reason');
+    // Close screens and dialogs opened on top, such as an entry being edited.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _handleLogout();
+    setState(() {
+      _loginUsername = user.username;
+      _lockCount++;
+      _lockNotice = reason == 'idle'
+          ? 'Locked after ${AppLock.idleMinutes} ${AppLock.idleMinutes == 1 ? 'minute' : 'minutes'} without use.'
+          : 'Locked to protect your data. Log in again to continue.';
+    });
   }
 
   Future<void> _initializeApp() async {
@@ -148,11 +257,18 @@ class _AppNavigatorState extends State<AppNavigator> {
   @override
   void dispose() {
     _configManager.removeListener(_onConfigurationChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(_onKey);
+    _lockTicker?.cancel();
     super.dispose();
   }
 
   Future<void> _onLoginSuccess(User user) async {
+    AppLock.idleMinutes = await IdleLockStore().load(user.username);
+    AppLock.activity();
+    _lockWhenFree = false;
     setState(() {
+      _lockNotice = null;
       _currentUser = user;
       _currentScreenIndex = _vaultsIndex; // The Vaults list comes first
       _openVaultAfterSetup = false;
@@ -402,6 +518,7 @@ class _AppNavigatorState extends State<AppNavigator> {
   }
 
   void _handleLogout() {
+    _lockNotice = null;
     // Do not leave a copied password behind for the next user.
     SecureClipboard.clearNow();
 
@@ -490,8 +607,10 @@ class _AppNavigatorState extends State<AppNavigator> {
     // If not logged in, show authentication screen
     if (_currentUser == null) {
       return AuthenticationScreen(
-        key: ValueKey(_loginUsername),
+        key: ValueKey('$_loginUsername-$_lockCount'),
         initialUsername: _loginUsername,
+        notice: _lockNotice,
+        autoBiometric: _lockNotice != null,
         onLoginSuccess: () {
           // Callback when login is successful (no-op, state already updated in _onLoginSuccess)
         },

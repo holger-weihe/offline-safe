@@ -11,6 +11,7 @@ import '../services/configuration_manager.dart';
 import '../services/login_errors.dart';
 import '../services/safeguard_service.dart';
 import '../services/tls_trust.dart';
+import '../services/app_lock.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 import 'package:sgpwmobile/utils/server_address.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
@@ -220,10 +221,10 @@ class SetupScreenState extends State<SetupScreen> {
   /// one file), or a PEM file, which may also contain the private key.
   Future<void> _pickCertificate() async {
     try {
-      final result = await FilePicker.pickFiles(
+      final result = await AppLock.away(() => FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: [...CertificateService.pkcs12Extensions, 'pem', 'crt', 'cer'],
-      );
+      ));
 
       if (result != null && result.files.isNotEmpty) {
         final file = result.files.first;
@@ -303,10 +304,10 @@ class SetupScreenState extends State<SetupScreen> {
 
   Future<void> _pickPrivateKey() async {
     try {
-      final result = await FilePicker.pickFiles(
+      final result = await AppLock.away(() => FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pem', 'key'],
-      );
+      ));
 
       if (result != null && result.files.isNotEmpty) {
         final file = result.files.first;
@@ -759,7 +760,7 @@ class SetupScreenState extends State<SetupScreen> {
           _savedRstsProviderId;
       final loginHint = _passwordLoginUsernameController.text.trim();
 
-      final authToken = await safeguardService.authenticateWithBrowser(
+      final authToken = await AppLock.away(() => safeguardService.authenticateWithBrowser(
         openBrowser: openLoginBrowser,
         closeBrowser: closeLoginBrowser,
         rstsProviderId: _selectedAuthProvider != null ? rstsProviderId : null,
@@ -767,7 +768,7 @@ class SetupScreenState extends State<SetupScreen> {
         returnedToApp: loginBrowserReturns(),
         untilInForeground: appInForeground,
         cancel: cancel.future,
-      );
+      ));
 
       _currentAuthToken = authToken;
       widget.safeguardService?.setSessionToken(authToken);

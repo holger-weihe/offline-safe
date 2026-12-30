@@ -9,6 +9,7 @@ import '../models/auth_token.dart';
 import '../services/configuration_manager.dart';
 import '../services/safeguard_service.dart';
 import '../services/vault_type_store.dart';
+import '../services/app_lock.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
 

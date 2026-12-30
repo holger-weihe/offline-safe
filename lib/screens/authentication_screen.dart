@@ -4,17 +4,25 @@ import '../services/user_auth_service.dart';
 import '../services/biometric_auth_service.dart';
 import '../services/database_service.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
+import 'package:sgpwmobile/utils/login_browser.dart';
 
 class AuthenticationScreen extends StatefulWidget {
   final VoidCallback onLoginSuccess;
   final Function(User)? onUserSelected;
   final String? initialUsername;
+  /// A note above the fields, for example why the app locked.
+  final String? notice;
+  /// Start the fingerprint prompt for [initialUsername] right away, if that
+  /// user has it turned on.
+  final bool autoBiometric;
 
   const AuthenticationScreen({
     super.key,
     required this.onLoginSuccess,
     this.onUserSelected,
     this.initialUsername,
+    this.notice,
+    this.autoBiometric = false,
   });
 
   @override
@@ -45,8 +53,19 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
       _usernameController.text = widget.initialUsername!;
     }
     _initializeServices();
-    _checkBiometric();
-    _loadRegisteredUsers();
+    _startUp();
+  }
+
+  Future<void> _startUp() async {
+    await Future.wait([_checkBiometric(), _loadRegisteredUsers()]);
+    final username = widget.initialUsername;
+    if (!widget.autoBiometric || username == null || !_canUseBiometric || !mounted) return;
+    final user = _registeredUsers.where((u) => u.username == username).firstOrNull;
+    if (user == null || !user.biometricEnabled) return;
+    // The lock may come while the app is in the background: prompt once the
+    // user is back.
+    await appInForeground();
+    if (mounted && !_isLoading) await _handleBiometricLogin(username);
   }
 
   void _initializeServices() {
@@ -57,6 +76,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
 
   Future<void> _checkBiometric() async {
     final canUse = await _biometricAuthService.canUseBiometric();
+    if (!mounted) return;
     setState(() {
       _canUseBiometric = canUse;
     });
@@ -65,6 +85,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
   Future<void> _loadRegisteredUsers() async {
     try {
       final users = await _userAuthService.getAllUsers();
+      if (!mounted) return;
       setState(() {
         _registeredUsers = users;
       });
@@ -242,6 +263,16 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
               const SizedBox(height: 32),
 
               // Error message
+              if (widget.notice != null && _errorMessage == null) ...[
+                Row(
+                  children: [
+                    Icon(Icons.lock_clock, color: Theme.of(context).colorScheme.primary),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(widget.notice!)),
+                  ],
+                ),
+                const SizedBox(height: 16),
+              ],
               if (_errorMessage != null)
                 Container(
                   padding: const EdgeInsets.all(12),
