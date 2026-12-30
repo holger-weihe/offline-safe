@@ -354,13 +354,16 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
             const SnackBar(content: Text('User deleted successfully')),
           );
 
+          // Deleted their own user: leave User Management for the login
+          // screen, like Switch User does.
+          if (username == widget.currentUsername) {
+            Navigator.of(context).popUntil((route) => route.isFirst);
+            widget.onLogout();
+            return;
+          }
+
           // Reload users list
           await _loadUsers();
-
-          // If deleted current user, logout
-          if (username == widget.currentUsername) {
-            widget.onLogout();
-          }
         }
       } else {
         setState(() {
