@@ -22,6 +22,7 @@ Key features:
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
 - Search across all vaults, swipe actions and pull to refresh
 - Copied passwords are cleared from the clipboard after 30 seconds
+- Encrypted, password-protected backup and restore of a user's data
 - Light and dark theme, and a two-pane layout on wide screens
 - Support for Android, iOS, macOS, Windows, and Linux
 
@@ -52,6 +53,14 @@ Use the pencil next to a vault to rename or delete it. For a Safeguard vault, th
 
 - A copied password is removed from the clipboard after 30 seconds, and straight away when you log out. On Android it is marked as sensitive, so Android 13 and later do not show it in the clipboard preview. On iOS the clipboard is cleared only while the app is open.
 - A shown password hides itself again after 30 seconds, and whenever the app goes to the background.
+
+### Backup and restore
+
+Open **Backup and Restore** from the menu to save a local user's data in one file, or to bring it back.
+
+- **What a backup holds**: the local vaults with their entries, the Safeguard vaults with their Setup (server address, pinned certificate, login options) and client certificates with their private keys, and the avatar. The offline copies of Safeguard vaults are not included; after a restore, go online once to fetch them again. Safeguard passwords are never stored in a Setup, so they are not in a backup either.
+- **Encryption**: the file (`.osbackup`) is encrypted with AES-256-GCM. The key is derived from a password you choose with PBKDF2-SHA256 and 600,000 iterations, and every backup gets a new random salt and IV. The password needs at least 12 characters and a strong rating. There is no way to open a backup without its password, so keep it safe.
+- **Restore**: choose the file and enter its password. The app checks the password and the file before changing anything, then shows what the backup holds and asks for confirmation. Restoring replaces all of the user's vaults, entries, Safeguard Setups, client certificates and avatar with the backup's. A backup can be restored into any local user, also on another device.
 
 ## Logging in to Safeguard
 

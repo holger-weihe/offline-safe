@@ -68,6 +68,23 @@ class ConfigurationManager extends ChangeNotifier {
     }
   }
 
+  /// The configuration stored for [username] (or a Safeguard vault scope) as
+  /// JSON, without loading it. Null when none is stored. Used by backups.
+  Future<Map<String, dynamic>?> readStoredConfig(String username) async {
+    final configJson = await _storage.read(key: _getConfigKey(username));
+    if (configJson == null) return null;
+    final jsonData = jsonDecode(configJson) as Map<String, dynamic>;
+    // Older versions stored the Safeguard password here; never hand it out.
+    return SafeguardConfig.fromJson(jsonData).toJson();
+  }
+
+  /// Stores [config] for [username] without loading it, for restoring a
+  /// backup. The configuration is checked by parsing it first.
+  Future<void> writeStoredConfig(String username, Map<String, dynamic> config) async {
+    final checked = SafeguardConfig.fromJson(config);
+    await _storage.write(key: _getConfigKey(username), value: jsonEncode(checked.toJson()));
+  }
+
   /// Save configuration for a specific user
   Future<void> saveConfig(SafeguardConfig newConfig, {String? username}) async {
     try {

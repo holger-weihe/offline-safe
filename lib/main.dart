@@ -11,6 +11,8 @@ import 'services/data_encryption_service.dart';
 import 'services/avatar_service.dart';
 import 'screens/authentication_screen.dart';
 import 'screens/account_management_screen.dart';
+import 'screens/backup_screen.dart';
+import 'services/backup_service.dart';
 import 'screens/setup_screen.dart';
 import 'screens/vaults_screen.dart';
 import 'services/local_vault_store.dart';
@@ -496,6 +498,8 @@ class _AppNavigatorState extends State<AppNavigator> {
                   // Trigger rebuild to update avatar in main AppBar
                   setState(() {});
                 });
+              } else if (value == 'backup') {
+                _openBackup();
               } else if (value == 'logout') {
                 _handleLogout();
               }
@@ -542,6 +546,16 @@ class _AppNavigatorState extends State<AppNavigator> {
                       Icon(Icons.person, size: 20),
                       SizedBox(width: 12),
                       Text('User Management'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  value: 'backup',
+                  child: Row(
+                    children: [
+                      Icon(Icons.backup, size: 20),
+                      SizedBox(width: 12),
+                      Text('Backup and Restore'),
                     ],
                   ),
                 ),
@@ -686,6 +700,37 @@ class _AppNavigatorState extends State<AppNavigator> {
       ),
       ),
     );
+  }
+
+  void _openBackup() {
+    final username = _currentUser!.username;
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (context) => BackupScreen(
+        username: username,
+        backupService: BackupService(
+          databaseService: _databaseService,
+          encryptionService: _dataEncryptionService,
+          certificateService: _certificateService,
+          configManager: _configManager,
+          avatarService: _avatarService,
+        ),
+        onBeforeRestore: () async {
+          // The restore replaces every Safeguard vault: close the open one
+          _endSafeguardSession();
+          setState(() {
+            _activeVault = null;
+            _activeScope = null;
+            _openVaultAfterSetup = false;
+            _currentScreenIndex = _vaultsIndex;
+          });
+          _configManager.clearCurrentConfig();
+        },
+        onRestored: () async {
+          await _loadMainAvatar();
+          if (mounted) setState(() => _vaultsRefresh++);
+        },
+      ),
+    ));
   }
 
   void _showVaults() {
