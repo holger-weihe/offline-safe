@@ -57,6 +57,7 @@ class SetupScreenState extends State<SetupScreen> {
   Future<bool> save() => _saveConfiguration();
 
   final _serverAddressController = TextEditingController();
+  final _addressFocus = FocusNode();
   final _passwordLoginUsernameController = TextEditingController();
   final _passwordLoginPasswordController = TextEditingController();
   
@@ -161,6 +162,7 @@ class SetupScreenState extends State<SetupScreen> {
   void dispose() {
     _providerDebounceTimer?.cancel();
     _serverAddressController.dispose();
+    _addressFocus.dispose();
     _passwordLoginUsernameController.dispose();
     _passwordLoginPasswordController.dispose();
     super.dispose();
@@ -435,28 +437,28 @@ class SetupScreenState extends State<SetupScreen> {
   }
 
   Future<bool> _saveConfiguration() async {
-    final serverAddress = _requireAddress();
-    if (serverAddress == null) return false;
-
-    // A username without a provider would save a Password Login that can
-    // never log in.
-    if (_passwordLoginUsernameController.text.trim().isNotEmpty &&
-        _selectedAuthProvider == null) {
-      const message = 'Password Login has a username but no authentication '
-          'provider. Choose the provider under Password Login, or clear the '
-          'username, then save again.';
-      setState(() => _errorMessage = message);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(message), duration: Duration(seconds: 5)),
-      );
+    // Everything that is missing (address, login method) is listed in one
+    // dialog instead of as errors on the screen.
+    String? normalized;
+    String? addressProblem;
+    try {
+      normalized = ServerAddress.normalize(_serverAddressController.text);
+    } on FormatException catch (e) {
+      addressProblem = e.message;
+    }
+    final problems = [
+      if (addressProblem != null) 'Server address: $addressProblem',
+      ..._loginProblems(),
+    ];
+    if (problems.isNotEmpty) {
+      setState(() {
+        _errorMessage = null;
+        _addressError = null;
+      });
+      await _showIncompleteSetup(problems, focusAddress: addressProblem != null);
       return false;
     }
-
-    // Without a login method the vault could never be opened.
-    if (!_hasLoginMethod) {
-      await _warnNoLoginMethod();
-      return false;
-    }
+    final serverAddress = normalized!;
 
     setState(() => _isLoading = true);
 
@@ -1030,32 +1032,56 @@ class SetupScreenState extends State<SetupScreen> {
           _passwordLoginUsernameController.text.trim().isNotEmpty) ||
       _browserLogin;
 
-  /// Explains that no login method is set up and lets the user finish the
-  /// Setup or discard it.
-  Future<void> _warnNoLoginMethod() async {
-    final certificateHalf =
-        _certificateContent != null && _privateKeyContent == null;
-    final passwordHalf = _selectedAuthProvider != null ||
-        _passwordLoginUsernameController.text.trim().isNotEmpty;
-    final details = <String>[
-      if (certificateHalf) 'Certificate Login is missing its private key.',
-      if (passwordHalf)
-        _selectedAuthProvider == null
-            ? 'Password Login is missing its authentication provider.'
-            : 'Password Login is missing its username.',
+  /// What is missing for logging in, one line each; empty when at least one
+  /// login method is fully set up and nothing is half done in a way that
+  /// would break it.
+  List<String> _loginProblems() {
+    final user = _passwordLoginUsernameController.text.trim();
+    if (user.isNotEmpty && _selectedAuthProvider == null) {
+      return [
+        'Password Login: choose the authentication provider, or clear the username.',
+      ];
+    }
+    if (_hasLoginMethod) return const [];
+    return [
+      'Login method: set up at least one of Certificate Login (a certificate '
+          'with its private key), Password Login (an authentication provider '
+          'and a username) or Browser Login.',
+      if (_certificateContent != null && _privateKeyContent == null)
+        'Certificate Login: the private key is missing.',
+      if (_selectedAuthProvider != null && user.isEmpty)
+        'Password Login: the username is missing.',
     ];
+  }
+
+  /// Lists everything that keeps the Setup from being saved, in one place,
+  /// and lets the user finish it or discard it.
+  Future<void> _showIncompleteSetup(List<String> problems, {required bool focusAddress}) async {
     final choice = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         icon: const Icon(Icons.warning_amber_rounded),
-        title: const Text('No login method set up'),
-        content: Text(
-          'This Setup has no way to log in to Safeguard. Set up at least one '
-          'of these:\n\n'
-          '\u2022 Certificate Login: a certificate with its private key\n'
-          '\u2022 Password Login: an authentication provider and a username\n'
-          '\u2022 Browser Login'
-          '${details.isEmpty ? '' : '\n\n${details.join(' ')}'}',
+        title: const Text('Setup is incomplete'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Before this Setup can be saved:'),
+              const SizedBox(height: 12),
+              for (final problem in problems)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('\u2022  '),
+                      Expanded(child: Text(problem)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
         ),
         actions: [
           if (widget.onDiscard != null)
@@ -1076,9 +1102,8 @@ class SetupScreenState extends State<SetupScreen> {
     if (!mounted) return;
     if (choice == 'discard') {
       widget.onDiscard?.call();
-    } else {
-      setState(() => _errorMessage =
-          'Set up Certificate Login, Password Login or Browser Login, then save again.');
+    } else if (focusAddress) {
+      _addressFocus.requestFocus();
     }
   }
 
@@ -1188,6 +1213,7 @@ class SetupScreenState extends State<SetupScreen> {
           const SizedBox(height: 8),
           TextField(
             controller: _serverAddressController,
+            focusNode: _addressFocus,
             decoration: InputDecoration(
               border: const OutlineInputBorder(),
               hintText: 'Enter server address (e.g., safeguard.example.com)',
