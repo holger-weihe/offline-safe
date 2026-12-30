@@ -6,7 +6,7 @@ Offline Safe is a Flutter application for secure account and password management
 
 ## Disclaimer
 
-This app is provided as-is with no support. This is a private project and has no relation to One Identity and is not an official One Identity product, except that the app requires access to an instance of the Safeguard Privileged Passwords appliance. 
+This app is provided as-is with no support. This is a private project and has no relation to One Identity and is not an official One Identity product, except that the app supports access to an instance of the Safeguard Privileged Passwords appliance. 
 
 ## Overview
 
