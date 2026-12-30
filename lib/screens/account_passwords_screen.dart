@@ -59,6 +59,11 @@ class AccountPasswordsScreen extends StatefulWidget {
   /// (server address, certificate pin) and returns the new SafeguardService.
   final Future<SafeguardService?> Function()? onConfigSaved;
 
+  /// Goes up each time the vault is opened from the Vaults list, so the
+  /// screen (which is kept alive) can reload and sync a vault that has no
+  /// offline copy yet.
+  final int openCount;
+
   const AccountPasswordsScreen({
     super.key,
     required this.configManager,
@@ -70,6 +75,7 @@ class AccountPasswordsScreen extends StatefulWidget {
     this.onLogout,
     this.onSessionToken,
     this.onConfigSaved,
+    this.openCount = 0,
   });
 
   @override
@@ -83,6 +89,9 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   
   bool _isLoading = false;
   bool _isOfflineMode = true;
+  // Set once this vault has tried to go online by itself because it had no
+  // offline copy yet, so a cancelled login does not ask again straight away.
+  bool _autoSyncTried = false;
   bool _isFetchingAllPasswords = false; // ← PREVENT concurrent password caching
   String? _errorMessage;
   // When the offline copy was last written, for the status row.
@@ -194,6 +203,16 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
       _safeguardService = widget.safeguardService;
     }
 
+    // Opened again from the Vaults list: reload the offline copy, and go
+    // online once more if there still is none.
+    if (oldWidget.openCount != widget.openCount &&
+        oldWidget.currentUsername == widget.currentUsername &&
+        _isOfflineMode &&
+        !_isLoading) {
+      _autoSyncTried = false;
+      _loadAccountDataOffline();
+    }
+
     // If user switched, clear all in-memory cached data to prevent cross-contamination
     if (oldWidget.currentUsername != widget.currentUsername) {
       appLog('[USER_SWITCH] User changed from ${oldWidget.currentUsername} to ${widget.currentUsername}');
@@ -212,6 +231,7 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
       _selectedAccount = null;
       _isOfflineMode = true;
       _isListViewMode = false;
+      _autoSyncTried = false;
       _storedVaultType = null;
       _cachedAt = null;
 

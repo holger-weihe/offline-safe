@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -90,6 +91,10 @@ class _AppNavigatorState extends State<AppNavigator> {
   /// Set when a Safeguard vault was opened or created before it was set up:
   /// the first successful Setup save then opens its Password Vault.
   bool _openVaultAfterSetup = false;
+  // A Safeguard vault just created from the Vaults list whose Setup has not
+  // been saved yet. It is removed again if the user leaves Setup without
+  // saving, so no half-made vault stays in the list.
+  LocalVault? _pendingNewVault;
   GlobalKey<State<AccountPasswordsScreen>> _accountPasswordsKey = GlobalKey();
 
   /// The Safeguard vault whose Setup and Password Vault are shown, and its
@@ -99,6 +104,8 @@ class _AppNavigatorState extends State<AppNavigator> {
 
   /// Bumped to make the Vaults list reload.
   int _vaultsRefresh = 0;
+  // Passed to the vault screen; goes up each time a vault is opened.
+  int _vaultOpenCount = 0;
   String? _avatarBase64;
 
   final Map<int, String> _screenTitles = {
@@ -280,7 +287,29 @@ class _AppNavigatorState extends State<AppNavigator> {
       final hasConfig = _configManager.hasConfig;
       _openVaultAfterSetup = !hasConfig;
       _currentScreenIndex = hasConfig ? _passwordVaultIndex : _setupIndex;
+      if (hasConfig) _vaultOpenCount++;
     });
+  }
+
+  Future<void> _openNewSafeguardVault(LocalVault vault) async {
+    _pendingNewVault = vault;
+    await _openSafeguardSetup(vault, openVaultAfterSave: true);
+  }
+
+  /// Removes the vault created from the Vaults list if its Setup was never
+  /// saved.
+  Future<void> _discardPendingVault() async {
+    final vault = _pendingNewVault;
+    _pendingNewVault = null;
+    if (vault == null || _currentUser == null) return;
+    if (vault.id == _activeVault?.id && _configManager.hasConfig) return;
+    try {
+      await _deleteSafeguardData(vault);
+      await _vaultStore(_currentUser!.username).deleteVault(vault.id);
+    } catch (e) {
+      appLog('[VAULTS] Could not remove the unsaved vault: $e');
+    }
+    if (mounted) setState(() => _vaultsRefresh++);
   }
 
   Future<void> _openSafeguardSetup(LocalVault vault, {bool openVaultAfterSave = false}) async {
@@ -621,6 +650,7 @@ class _AppNavigatorState extends State<AppNavigator> {
             onConfigSaved: () async {
               // Config saved, reload services
               await _reloadSafeguardService();
+              if (_configManager.hasConfig) _pendingNewVault = null;
               if (_openVaultAfterSetup && _configManager.hasConfig && mounted) {
                 setState(() {
                   _openVaultAfterSetup = false;
@@ -662,6 +692,7 @@ class _AppNavigatorState extends State<AppNavigator> {
               username: scope,
             ),
             currentUsername: scope,
+            openCount: _vaultOpenCount,
             onNavigateToScreen: (index) {
               setState(() {
                 _currentScreenIndex = index;
@@ -684,7 +715,7 @@ class _AppNavigatorState extends State<AppNavigator> {
                 StorageScope.forSafeguardVault(_currentUser!.username, vault.id)),
             onOpenSafeguard: _openSafeguard,
             onSafeguardSetup: _openSafeguardSetup,
-            onSafeguardCreated: (vault) => _openSafeguardSetup(vault, openVaultAfterSave: true),
+            onSafeguardCreated: (vault) => _openNewSafeguardVault(vault),
             onDeleteSafeguard: _deleteSafeguardData,
             connectedVaultId: _currentSessionToken != null && !_currentSessionToken!.isExpired
                 ? _activeVault?.id
@@ -734,6 +765,7 @@ class _AppNavigatorState extends State<AppNavigator> {
   }
 
   void _showVaults() {
+    if (_pendingNewVault != null) unawaited(_discardPendingVault());
     setState(() {
       _openVaultAfterSetup = false;
       _currentScreenIndex = _vaultsIndex;
