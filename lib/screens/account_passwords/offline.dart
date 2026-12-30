@@ -24,7 +24,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
     _lastLoadedUsername = widget.currentUsername;
     
     try {
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null && mounted) {
         _setState(() {
           _isOfflineMode = user.isOffline;
@@ -458,7 +458,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
         }
 
         // Update user's offline preference
-        final user = await _databaseService.getUser(widget.currentUsername!);
+        final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
         if (user != null) {
           final updatedUser = user.copyWith(isOffline: true);
           await _databaseService.updateUser(updatedUser);
@@ -498,6 +498,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
           // Update database with the merged fresh data
           await _databaseService.deleteCachedAccountsForUser(widget.currentUsername!);
           await _databaseService.insertCachedAccounts(mergedCachedAccounts);
+          unawaited(_refreshCacheTime());
           appLog('[OFFLINE] [PERSIST] ✅ Updated database with ${mergedCachedAccounts.length} merged fresh accounts');
         }
 
@@ -515,6 +516,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
             // Restore online data if available
             if (freshAccountsData != null) {
               _accountsData = freshAccountsData;
+              _rememberVaultType(freshAccountsData);
               _accountsById.addAll(freshAccountsById);
             }
           });
@@ -580,6 +582,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
           
           _setState(() {
             _accountsData = accountsData;
+            _rememberVaultType(accountsData);
             _isLoading = false;
             _expandedNodes.clear(); // Clear old expansion state
             _expandedNodes['root'] = true;
@@ -629,7 +632,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
         }
 
         // Update user's offline preference
-        final user = await _databaseService.getUser(widget.currentUsername!);
+        final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
         if (user != null) {
           final updatedUser = user.copyWith(isOffline: false);
           await _databaseService.updateUser(updatedUser);
@@ -710,6 +713,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
         appLog('[SYNC_OFFLINE] Using fresh online data, skipping authentication');
         // Set the fresh data as our working data
         _accountsData = freshData;
+        _rememberVaultType(freshData);
         if (freshAccountsById != null) {
           _accountsById.clear();
           _accountsById.addAll(freshAccountsById);
@@ -749,6 +753,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
           
           await _databaseService.deleteCachedAccountsForUser(widget.currentUsername!);
           await _databaseService.insertCachedAccounts(cachedAccounts);
+          unawaited(_refreshCacheTime());
           appLog('[SYNC_OFFLINE] ✅ Persisted ${cachedAccounts.length} accounts (${allAccountIds.length} unique IDs)');
           
           // Persist account tree
@@ -762,7 +767,7 @@ extension _VaultOffline on _AccountPasswordsScreenState {
       }
 
       // Step 5: Update user's offline preference and reload
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null) {
         final updatedUser = user.copyWith(isOffline: true);
         await _databaseService.updateUser(updatedUser);

@@ -12,8 +12,10 @@ import '../services/login_errors.dart';
 import '../services/safeguard_service.dart';
 import '../services/tls_trust.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
+import 'package:sgpwmobile/utils/server_address.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
 import '../widgets/safeguard_password_dialog.dart';
+import '../utils/status_colors.dart';
 
 class SetupScreen extends StatefulWidget {
   final ConfigurationManager configManager;
@@ -74,9 +76,11 @@ class _SetupScreenState extends State<SetupScreen> {
   // Server TLS certificate trust
   String? _pinnedCertSha256; // Fingerprint the user explicitly trusted
   String? _pinnedForAddress; // Server address the pin belongs to
+  String? _lastCheckedAddress; // Address _serverCertInfo was fetched for
   ServerCertificateInfo? _serverCertInfo;
   bool _checkingCertificate = false;
   String? _certificateCheckError;
+  String? _addressError; // Shown under the address field while typing
 
   @override
   void initState() {
@@ -84,13 +88,9 @@ class _SetupScreenState extends State<SetupScreen> {
     
     if (widget.configManager.hasConfig) {
       final config = widget.configManager.config!;
-      // Clean server address by removing https:// or http:// prefix if present
-      String cleanedAddress = config.serverAddress;
-      if (cleanedAddress.startsWith('https://')) {
-        cleanedAddress = cleanedAddress.substring(8);
-      } else if (cleanedAddress.startsWith('http://')) {
-        cleanedAddress = cleanedAddress.substring(7);
-      }
+      // Older versions may have stored a scheme or a trailing slash.
+      final cleanedAddress =
+          ServerAddress.tryNormalize(config.serverAddress) ?? config.serverAddress;
       _serverAddressController.text = cleanedAddress;
       _pinnedCertSha256 = config.pinnedCertSha256;
       _pinnedForAddress = cleanedAddress;
@@ -110,34 +110,33 @@ class _SetupScreenState extends State<SetupScreen> {
     _serverAddressController.addListener(() {
       appLog('[SETUP] Server address changed: ${_serverAddressController.text}');
       
-      // Clean the address by removing https:// or http:// if user accidentally typed it
-      final currentText = _serverAddressController.text;
-      final cleanedAddress = _cleanServerAddress(currentText);
-      if (cleanedAddress != currentText) {
-        _serverAddressController.text = cleanedAddress;
-        final newPosition = cleanedAddress.length;
-        _serverAddressController.selection = TextSelection.fromPosition(
-          TextPosition(offset: newPosition),
-        );
+      // Check the address while typing; a scheme like https:// is allowed and
+      // is handled by ServerAddress.normalize.
+      final text = _serverAddressController.text;
+      // No error while the text is still empty or a partly typed scheme.
+      final typed = text.trim().toLowerCase();
+      final partialScheme =
+          'https://'.startsWith(typed) || 'http://'.startsWith(typed);
+      final addressError = partialScheme ? null : ServerAddress.validate(text);
+      if (addressError != _addressError) {
+        setState(() => _addressError = addressError);
       }
 
-      // A pinned certificate belongs to one server; drop it (and any shown
-      // certificate details) as soon as the address changes.
-      final trimmed = _serverAddressController.text.trim();
-      if (trimmed != _pinnedForAddress &&
-          (_pinnedCertSha256 != null || _serverCertInfo != null)) {
-        setState(() {
-          _pinnedCertSha256 = null;
-          _pinnedForAddress = null;
+      // Certificate details belong to the address they were fetched for.
+      // A pin is kept but only applies while the address matches it (see
+      // _activePin), so typing or pasting the same server keeps it.
+      final address = _normalizedAddress;
+      setState(() {
+        if (address != _lastCheckedAddress) {
           _serverCertInfo = null;
           _certificateCheckError = null;
-        });
-      }
+        }
+      });
 
       // Debounce: cancel previous timer and start a new one
       _providerDebounceTimer?.cancel();
       _providerDebounceTimer = Timer(const Duration(milliseconds: 500), () {
-        if (_serverAddressController.text.isNotEmpty && !_isLoading) {
+        if (_normalizedAddress != null && !_isLoading) {
           appLog('[SETUP] Triggering provider load after debounce');
           _loadAuthenticationProviders();
         }
@@ -157,14 +156,28 @@ class _SetupScreenState extends State<SetupScreen> {
     super.dispose();
   }
 
-  /// Clean server address by removing https:// or http:// prefix if present
-  String _cleanServerAddress(String address) {
-    if (address.startsWith('https://')) {
-      return address.substring(8);
-    } else if (address.startsWith('http://')) {
-      return address.substring(7);
+  /// The typed server address as stored and used (`host` or `host:port`),
+  /// or null when it is empty or not valid.
+  String? get _normalizedAddress =>
+      ServerAddress.tryNormalize(_serverAddressController.text);
+
+  /// The pinned fingerprint if it belongs to the address now typed.
+  String? get _activePin =>
+      _pinnedCertSha256 != null && _normalizedAddress == _pinnedForAddress
+          ? _pinnedCertSha256
+          : null;
+
+  /// The normalized address, or null after showing why it is not valid.
+  String? _requireAddress() {
+    try {
+      return ServerAddress.normalize(_serverAddressController.text);
+    } on FormatException catch (e) {
+      setState(() {
+        _errorMessage = e.message;
+        _addressError = e.message;
+      });
+      return null;
     }
-    return address;
   }
 
   Future<void> _loadCertificatesAndKeys() async {
@@ -352,7 +365,7 @@ class _SetupScreenState extends State<SetupScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Clear', style: TextStyle(color: Colors.red)),
+            child: Text('Clear', style: TextStyle(color: Theme.of(context).colorScheme.error)),
           ),
         ],
       ),
@@ -412,12 +425,8 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _saveConfiguration() async {
-    if (_serverAddressController.text.isEmpty) {
-      setState(() {
-        _errorMessage = 'Please enter a server address';
-      });
-      return;
-    }
+    final serverAddress = _requireAddress();
+    if (serverAddress == null) return;
 
     setState(() => _isLoading = true);
 
@@ -445,17 +454,23 @@ class _SetupScreenState extends State<SetupScreen> {
             : (_savedRstsProviderId ?? _selectedAuthProvider);
       }
       final config = SafeguardConfig(
-        serverAddress: _serverAddressController.text.trim(),
+        serverAddress: serverAddress,
         certificateKey: 'safeguard_certificate',
         privateKeyKey: 'safeguard_private_key',
         authenticationProviderName: _selectedAuthProvider,
         authenticationRstsProviderId: rstsProviderId,
         authenticationUsername: _passwordLoginUsernameController.text.isNotEmpty ? _passwordLoginUsernameController.text : null,
-        pinnedCertSha256: _pinnedCertSha256,
+        pinnedCertSha256: _activePin,
         browserLogin: _browserLogin,
       );
 
       await widget.configManager.saveConfig(config, username: widget.currentUsername);
+
+      // Show the address as stored, e.g. "HTTP://sg.example.com/RSTS/Login"
+      // becomes "sg.example.com". The pin still applies: same address.
+      if (_serverAddressController.text != serverAddress) {
+        _serverAddressController.text = serverAddress;
+      }
 
       setState(() {
         _errorMessage = null;
@@ -494,15 +509,15 @@ class _SetupScreenState extends State<SetupScreen> {
       var providersFromAppliance = false;
 
       // Try to load additional providers from the appliance if server address is available
-      if (_serverAddressController.text.isNotEmpty) {
+      final serverAddress = _normalizedAddress;
+      if (serverAddress != null) {
         try {
-          final serverAddress = _serverAddressController.text.trim();
           final url = 'https://$serverAddress/service/core/v4/AuthenticationProviders?count=false&orderby=Name';
           appLog('[PROVIDERS] Making request to: $url');
 
           // Verified TLS: system trust store, or the certificate pinned below
           final dio = TlsTrust.createDio(
-            pinnedSha256: _pinnedCertSha256,
+            pinnedSha256: _activePin,
             timeout: const Duration(seconds: 5),
           );
 
@@ -598,12 +613,8 @@ class _SetupScreenState extends State<SetupScreen> {
       return;
     }
 
-    if (_serverAddressController.text.isEmpty) {
-      setState(() {
-        _errorMessage = 'Please enter a server address';
-      });
-      return;
-    }
+    final serverAddress = _requireAddress();
+    if (serverAddress == null) return;
 
     setState(() {
       _isLoading = true;
@@ -611,7 +622,6 @@ class _SetupScreenState extends State<SetupScreen> {
     });
 
     try {
-      final serverAddress = _serverAddressController.text.trim();
       final username = _passwordLoginUsernameController.text;
       final password = _passwordLoginPasswordController.text;
       final providerName = _selectedAuthProvider!;
@@ -624,7 +634,7 @@ class _SetupScreenState extends State<SetupScreen> {
         serverAddress: serverAddress,
         certificateService: CertificateService(),
         username: username,
-        pinnedCertSha256: _pinnedCertSha256,
+        pinnedCertSha256: _activePin,
       );
 
       // Test authentication with provided credentials and RSTS provider ID
@@ -639,10 +649,10 @@ class _SetupScreenState extends State<SetupScreen> {
       _currentAuthToken = authToken;
       appLog('[SETUP] ✓ API token persisted in memory for user: $username');
       
-      // Pass the token to the main SafeguardService so it can be used by RequestScreen
+      // Pass the token to the main SafeguardService so the vault can use it
       if (widget.safeguardService != null) {
         widget.safeguardService!.setSessionToken(authToken);
-        appLog('[SETUP] ✓ Password auth token passed to SafeguardService for API requests');
+        appLog('[SETUP] ✓ Password auth token passed to SafeguardService');
       }
       
       // Also pass token back to parent (main.dart) via callback so it can be preserved after service recreation
@@ -680,11 +690,8 @@ class _SetupScreenState extends State<SetupScreen> {
   /// Log in to Safeguard in a browser (authorization code with PKCE) and
   /// keep the token in memory, like the password login test.
   Future<void> _testBrowserLogin() async {
-    final serverAddress = _serverAddressController.text.trim();
-    if (serverAddress.isEmpty) {
-      setState(() => _errorMessage = 'Please enter a server address');
-      return;
-    }
+    final serverAddress = _requireAddress();
+    if (serverAddress == null) return;
 
     final cancel = Completer<void>();
     setState(() {
@@ -698,7 +705,7 @@ class _SetupScreenState extends State<SetupScreen> {
         serverAddress: serverAddress,
         certificateService: CertificateService(),
         username: widget.currentUsername,
-        pinnedCertSha256: _pinnedCertSha256,
+        pinnedCertSha256: _activePin,
       );
       final rstsProviderId = _selectedProviderData?['RstsProviderId'] as String? ??
           _savedRstsProviderId;
@@ -764,10 +771,12 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   /// Fetch the appliance's TLS certificate and show it to the user.
-  Future<void> _checkServerCertificate() async {
-    final address = _serverAddressController.text.trim();
-    if (address.isEmpty) {
-      setState(() => _certificateCheckError = 'Please enter a server address');
+  /// With [pin], also offer to pin a certificate the device already trusts.
+  Future<void> _checkServerCertificate({bool pin = false}) async {
+    final address = ServerAddress.tryNormalize(_serverAddressController.text);
+    if (address == null) {
+      setState(() => _certificateCheckError =
+          ServerAddress.validate(_serverAddressController.text));
       return;
     }
 
@@ -781,13 +790,14 @@ class _SetupScreenState extends State<SetupScreen> {
       if (!mounted) return;
       setState(() {
         _serverCertInfo = info;
+        _lastCheckedAddress = address;
         _checkingCertificate = false;
       });
 
-      // An OS-trusted certificate needs no pin; otherwise ask explicitly.
-      if (!info.trustedBySystem) {
-        final alreadyPinned = _pinnedCertSha256 != null &&
-            TlsTrust.normalizeFingerprint(_pinnedCertSha256!) ==
+      // An OS-trusted certificate needs no pin unless the user asks for one.
+      if (!info.trustedBySystem || pin) {
+        final alreadyPinned = _activePin != null &&
+            TlsTrust.normalizeFingerprint(_activePin!) ==
                 TlsTrust.normalizeFingerprint(info.sha256Fingerprint);
         if (!alreadyPinned) {
           await _confirmPinCertificate(info, address);
@@ -803,11 +813,15 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _confirmPinCertificate(ServerCertificateInfo info, String address) async {
-    final changed = _pinnedCertSha256 != null;
+    final changed = _activePin != null;
     final trust = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(changed ? 'Server certificate changed' : 'Untrusted server certificate'),
+        title: Text(changed
+            ? 'Server certificate changed'
+            : info.trustedBySystem
+                ? 'Pin server certificate'
+                : 'Untrusted server certificate'),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -817,8 +831,12 @@ class _SetupScreenState extends State<SetupScreen> {
                 changed
                     ? 'The certificate presented by $address does not match the one you trusted before. '
                         'This can mean the appliance certificate was replaced - or that someone is intercepting the connection.'
-                    : 'The certificate presented by $address is not trusted by this device '
-                        '(e.g. the appliance\'s self-signed default certificate).',
+                    : info.trustedBySystem
+                        ? 'The certificate presented by $address is trusted by this device. '
+                            'Pinning it means the app accepts only this certificate, so you '
+                            'have to pin again when the appliance certificate is replaced.'
+                        : 'The certificate presented by $address is not trusted by this device '
+                            '(e.g. the appliance\'s self-signed default certificate).',
               ),
               const SizedBox(height: 12),
               const Text(
@@ -838,7 +856,7 @@ class _SetupScreenState extends State<SetupScreen> {
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Trust this certificate'),
+            child: Text(info.trustedBySystem ? 'Pin this certificate' : 'Trust this certificate'),
           ),
         ],
       ),
@@ -872,74 +890,111 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Widget _buildServerCertificateSection() {
-    final pinned = _pinnedCertSha256;
+    final colors = Theme.of(context).colorScheme;
+    final pinned = _activePin != null;
     final info = _serverCertInfo;
+    final canPin = pinned || _normalizedAddress != null;
 
-    Widget status;
-    if (info != null && info.trustedBySystem) {
-      status = Row(children: [
-        Icon(Icons.verified_user, color: Colors.green.shade700, size: 20),
-        const SizedBox(width: 8),
-        const Expanded(child: Text('Certificate trusted by this device')),
-      ]);
-    } else if (pinned != null) {
-      status = Row(children: [
-        Icon(Icons.push_pin, color: Colors.green.shade700, size: 20),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            'Pinned certificate (SHA-256):\n$pinned',
-            style: const TextStyle(fontSize: 12),
-          ),
-        ),
-      ]);
+    final String subtitle;
+    if (pinned) {
+      subtitle = 'Only this appliance certificate is accepted';
+    } else if (info != null && info.trustedBySystem) {
+      subtitle = 'Trusted by this device, so pinning is optional';
     } else {
-      status = Row(children: [
-        Icon(Icons.info_outline, color: Colors.grey.shade700, size: 20),
-        const SizedBox(width: 8),
-        const Expanded(
-          child: Text(
-            'Only certificates trusted by this device are accepted. '
-            'For a self-signed appliance certificate, check and trust it here.',
-            style: TextStyle(fontSize: 12),
-          ),
-        ),
-      ]);
+      subtitle = 'Needed for a self-signed appliance certificate. '
+          'Otherwise only certificates trusted by this device are accepted.';
     }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        status,
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          secondary: Icon(
+            pinned ? Icons.push_pin : Icons.push_pin_outlined,
+            color: pinned ? colors.primary : colors.onSurfaceVariant,
+          ),
+          title: const Text('Pin server certificate'),
+          subtitle: Text(subtitle),
+          value: pinned,
+          onChanged: _checkingCertificate || !canPin
+              ? null
+              : (value) {
+                  if (value) {
+                    _checkServerCertificate(pin: true);
+                  } else {
+                    setState(() {
+                      _pinnedCertSha256 = null;
+                      _pinnedForAddress = null;
+                    });
+                  }
+                },
+        ),
         if (_certificateCheckError != null) ...[
-          const SizedBox(height: 8),
-          Text(_certificateCheckError!, style: TextStyle(color: Colors.red.shade700, fontSize: 12)),
+          const SizedBox(height: 4),
+          Text(_certificateCheckError!, style: TextStyle(color: colors.error, fontSize: 12)),
         ],
         const SizedBox(height: 8),
-        Row(
-          children: [
-            OutlinedButton.icon(
-              onPressed: _checkingCertificate ? null : _checkServerCertificate,
-              icon: _checkingCertificate
-                  ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.security),
-              label: const Text('Check server certificate'),
-            ),
-            if (pinned != null) ...[
-              const SizedBox(width: 8),
-              TextButton(
-                onPressed: () => setState(() {
-                  _pinnedCertSha256 = null;
-                  _pinnedForAddress = null;
-                }),
-                child: const Text('Remove pin'),
-              ),
-            ],
-          ],
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _checkingCertificate ? null : _checkServerCertificate,
+            icon: _checkingCertificate
+                ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.security),
+            label: const Text('Check server certificate'),
+          ),
         ),
       ],
     );
   }
+
+  /// Main actions (Login, Save): the theme's primary colour.
+  ButtonStyle _primaryButtonStyle() => FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(vertical: 14),
+        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      );
+
+  /// Actions that remove data: the theme's error colour.
+  ButtonStyle _destructiveButtonStyle(BuildContext context, {bool large = false}) {
+    final colors = Theme.of(context).colorScheme;
+    return FilledButton.styleFrom(
+      backgroundColor: colors.error,
+      foregroundColor: colors.onError,
+      padding: large ? const EdgeInsets.symmetric(vertical: 14) : null,
+      textStyle: large ? const TextStyle(fontSize: 16, fontWeight: FontWeight.w600) : null,
+    );
+  }
+
+  Widget _buttonSpinner(BuildContext context) => SizedBox(
+        height: 20,
+        width: 20,
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          color: Theme.of(context).colorScheme.onPrimary,
+        ),
+      );
+
+  /// What each login section holds, shown under its closed header.
+  String get _certificateSummary {
+    if (_certificateContent != null && _privateKeyContent != null) {
+      return 'Certificate and private key loaded';
+    }
+    if (_certificateContent != null) return 'Private key missing';
+    return 'Not set up';
+  }
+
+  String get _passwordSummary {
+    if (_passwordLoginTestFailed) return 'Test login failed';
+    final user = _passwordLoginUsernameController.text.trim();
+    if (_selectedAuthProvider != null && user.isNotEmpty) {
+      return '$user ($_selectedAuthProvider)';
+    }
+    return 'Not set up';
+  }
+
+  String get _browserSummary =>
+      _browserLogin ? 'Used instead of the password prompt' : 'Off';
 
   @override
   Widget build(BuildContext context) {
@@ -957,7 +1012,59 @@ class _SetupScreenState extends State<SetupScreen> {
     );
   }
 
+  /// The settings scroll; the error and Save stay in a bar at the bottom, so
+  /// a tap on Save is never taken as stopping a scroll. The bar steps aside
+  /// while the keyboard is open.
   Widget _buildContent() {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return Column(
+      children: [
+        Expanded(child: _buildSettings()),
+        if (!keyboardOpen) _buildSaveBar(),
+      ],
+    );
+  }
+
+  Widget _buildSaveBar() {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surfaceContainer,
+      elevation: 3,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_errorMessage != null) ...[
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 120),
+                  child: SingleChildScrollView(
+                    child: StatusBox.text(
+                      kind: StatusKind.error,
+                      icon: Icons.error,
+                      text: _errorMessage!,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              FilledButton.icon(
+                onPressed: _isLoading ? null : _saveConfiguration,
+                icon: _isLoading ? _buttonSpinner(context) : const Icon(Icons.save),
+                label: const Text('Save Configuration'),
+                style: _primaryButtonStyle(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettings() {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(
@@ -978,8 +1085,8 @@ class _SetupScreenState extends State<SetupScreen> {
               border: const OutlineInputBorder(),
               hintText: 'Enter server address (e.g., safeguard.example.com)',
               prefixIcon: const Icon(Icons.link),
-              helperText: 'Note: Do not include https:// or http:// - the app will add it automatically',
-              helperMaxLines: 2,
+              errorText: _addressError,
+              errorMaxLines: 2,
             ),
           ),
           const SizedBox(height: 12),
@@ -989,9 +1096,9 @@ class _SetupScreenState extends State<SetupScreen> {
             title: Row(
               children: [
                 if (_certificateContent != null && _privateKeyContent != null)
-                  Icon(Icons.check_circle, color: Colors.green.shade700, size: 20)
+                  Icon(Icons.check_circle, color: StatusColors.of(context, StatusKind.success).accent, size: 20)
                 else
-                  Icon(Icons.info_outline, color: Colors.grey.shade700, size: 20),
+                  Icon(Icons.info_outline, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 20),
                 const SizedBox(width: 12),
                 const Text(
                   'Certificate Login',
@@ -1002,6 +1109,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
               ],
             ),
+            subtitle: Text(_certificateSummary),
             children: [
               Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -1016,55 +1124,21 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       'Optional: client certificate for certificate login. '
                       'A PFX/P12 file holds the certificate and its private key in one file. '
                       'A PEM file may also contain the private key.',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                     ),
                     const SizedBox(height: 12),
-                    if (_certificateContent != null)
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.green.shade50,
-                          border: Border.all(color: Colors.green),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.check_circle, color: Colors.green),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Certificate loaded (${_certificateContent!.length} bytes)',
-                                style: const TextStyle(color: Colors.green),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          border: Border.all(color: Colors.grey.shade300),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.info, color: Colors.grey),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'No certificate selected',
-                                style: TextStyle(color: Colors.grey),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    StatusBox.text(
+                      kind: _certificateContent != null ? StatusKind.success : StatusKind.neutral,
+                      icon: _certificateContent != null ? Icons.check_circle : Icons.info_outline,
+                      text: _certificateContent != null
+                          ? 'Certificate loaded (\${_certificateContent!.length} bytes)'
+                          : 'No certificate selected',
+                      padding: const EdgeInsets.all(8),
+                    ),
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
                       onPressed: _isLoading ? null : _pickCertificate,
@@ -1080,53 +1154,19 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    const Text(
+                    Text(
                       'Only needed for a PEM certificate whose file does not contain the private key',
-                      style: TextStyle(fontSize: 12, color: Colors.grey),
+                      style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSurfaceVariant),
                     ),
                     const SizedBox(height: 12),
-                    if (_privateKeyContent != null)
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.green.shade50,
-                          border: Border.all(color: Colors.green),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.check_circle, color: Colors.green),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Private key loaded (${_privateKeyContent!.length} bytes)',
-                                style: const TextStyle(color: Colors.green),
-                              ),
-                            ),
-                          ],
-                        ),
-                      )
-                    else
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: Colors.grey.shade100,
-                          border: Border.all(color: Colors.grey.shade300),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.info, color: Colors.grey),
-                            SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'No private key selected',
-                                style: TextStyle(color: Colors.grey),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    StatusBox.text(
+                      kind: _privateKeyContent != null ? StatusKind.success : StatusKind.neutral,
+                      icon: _privateKeyContent != null ? Icons.check_circle : Icons.info_outline,
+                      text: _privateKeyContent != null
+                          ? 'Private key loaded (\${_privateKeyContent!.length} bytes)'
+                          : 'No private key selected',
+                      padding: const EdgeInsets.all(8),
+                    ),
                     const SizedBox(height: 12),
                     ElevatedButton.icon(
                       onPressed: _isLoading ? null : _pickPrivateKey,
@@ -1135,14 +1175,11 @@ class _SetupScreenState extends State<SetupScreen> {
                     ),
                     if (_certificateContent != null && _privateKeyContent != null) ...[
                       const SizedBox(height: 24),
-                      ElevatedButton.icon(
+                      FilledButton.icon(
                         onPressed: _isLoading ? null : _removeCertificates,
-                        icon: const Icon(Icons.delete, color: Colors.white),
+                        icon: const Icon(Icons.delete),
                         label: const Text('Remove Certificates'),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.red.shade600,
-                          foregroundColor: Colors.white,
-                        ),
+                        style: _destructiveButtonStyle(context),
                       ),
                     ],
                   ],
@@ -1155,11 +1192,11 @@ class _SetupScreenState extends State<SetupScreen> {
             title: Row(
               children: [
                 if (_passwordLoginTestFailed)
-                  Icon(Icons.error, color: Colors.red.shade700, size: 20)
+                  Icon(Icons.error, color: Theme.of(context).colorScheme.error, size: 20)
                 else if (_selectedAuthProvider != null && _passwordLoginUsernameController.text.isNotEmpty)
-                  Icon(Icons.check_circle, color: Colors.green.shade700, size: 20)
+                  Icon(Icons.check_circle, color: StatusColors.of(context, StatusKind.success).accent, size: 20)
                 else
-                  Icon(Icons.info_outline, color: Colors.grey.shade700, size: 20),
+                  Icon(Icons.info_outline, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 20),
                 const SizedBox(width: 12),
                 const Text(
                   'Password Login',
@@ -1170,6 +1207,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
               ],
             ),
+            subtitle: Text(_passwordSummary),
             children: [
               Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -1253,15 +1291,11 @@ class _SetupScreenState extends State<SetupScreen> {
                       ),
                     ),
                     const SizedBox(height: 24),
-                    ElevatedButton.icon(
+                    FilledButton.icon(
                       onPressed: _isLoading ? null : _testConnection,
-                      icon: _isLoading ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2, valueColor: AlwaysStoppedAnimation<Color>(Colors.white))) : const Icon(Icons.link),
+                      icon: _isLoading ? _buttonSpinner(context) : const Icon(Icons.link),
                       label: const Text('Login'),
-                      style: ElevatedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        backgroundColor: Colors.blue,
-                        foregroundColor: Colors.white,
-                      ),
+                      style: _primaryButtonStyle(),
                     ),
                   ],
                 ),
@@ -1273,9 +1307,9 @@ class _SetupScreenState extends State<SetupScreen> {
             title: Row(
               children: [
                 if (_browserLogin)
-                  Icon(Icons.check_circle, color: Colors.green.shade700, size: 20)
+                  Icon(Icons.check_circle, color: StatusColors.of(context, StatusKind.success).accent, size: 20)
                 else
-                  Icon(Icons.info_outline, color: Colors.grey.shade700, size: 20),
+                  Icon(Icons.info_outline, color: Theme.of(context).colorScheme.onSurfaceVariant, size: 20),
                 const SizedBox(width: 12),
                 const Text(
                   'Browser Login',
@@ -1286,6 +1320,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 ),
               ],
             ),
+            subtitle: Text(_browserSummary),
             children: [
               Padding(
                 padding: const EdgeInsets.all(16.0),
@@ -1321,76 +1356,23 @@ class _SetupScreenState extends State<SetupScreen> {
                         ),
                       )
                     else
-                      ElevatedButton.icon(
+                      FilledButton.icon(
                         onPressed: _isLoading ? null : _testBrowserLogin,
                         icon: const Icon(Icons.open_in_browser),
                         label: const Text('Log in with browser'),
-                        style: ElevatedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          backgroundColor: Colors.blue,
-                          foregroundColor: Colors.white,
-                        ),
+                        style: _primaryButtonStyle(),
                       ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 24),
-          if (_errorMessage != null)
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.red.shade50,
-                border: Border.all(color: Colors.red),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                children: [
-                  const Icon(Icons.error, color: Colors.red),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _errorMessage!,
-                      style: const TextStyle(color: Colors.red),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          const SizedBox(height: 16),
-          ElevatedButton(
-            onPressed: _isLoading ? null : _saveConfiguration,
-            style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              backgroundColor: Colors.blue,
-            ),
-            child: _isLoading
-                ? const SizedBox(
-                    height: 20,
-                    width: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor:
-                          AlwaysStoppedAnimation<Color>(Colors.white),
-                    ),
-                  )
-                : const Text(
-                    'Save Configuration',
-                    style: TextStyle(fontSize: 16, color: Colors.white),
-                  ),
-          ),
-          const SizedBox(height: 12),
-          ElevatedButton(
+          const SizedBox(height: 32),
+          FilledButton.icon(
             onPressed: _isLoading ? null : _clearConfiguration,
-            style: ElevatedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              backgroundColor: Colors.red,
-            ),
-            child: const Text(
-              'Clear Configuration',
-              style: TextStyle(fontSize: 16, color: Colors.white),
-            ),
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Clear Configuration'),
+            style: _destructiveButtonStyle(context, large: true),
           ),
         ],
       ),

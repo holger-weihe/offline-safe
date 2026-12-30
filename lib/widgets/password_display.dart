@@ -8,11 +8,55 @@ String maskPassword(String password) {
 }
 
 String formatDateTime(DateTime date) {
-  // Format: "March 24, 2026 at 5:00 PM"
+  // Shown in the device's local time; Safeguard sends UTC.
+  date = date.toLocal();
+  // Format: "2026-03-24 at 17:00"
   return '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} at ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 }
 
-List<TextSpan> buildColoredPasswordSpans(String password) {
+/// The colours that tell a password's kinds of characters apart: the same
+/// as before in the light theme, lighter shades in the dark theme so they
+/// stay readable.
+class PasswordColors {
+  const PasswordColors({
+    required this.numbers,
+    required this.upper,
+    required this.lower,
+    required this.special,
+    required this.other,
+  });
+
+  final Color numbers;
+  final Color upper;
+  final Color lower;
+  final Color special;
+  final Color other;
+
+  static const light = PasswordColors(
+    numbers: Colors.orange,
+    upper: Colors.black,
+    lower: Colors.red,
+    special: Colors.blue,
+    other: Colors.grey,
+  );
+
+  static PasswordColors of(BuildContext context) {
+    final theme = Theme.of(context);
+    if (theme.brightness == Brightness.light) return light;
+    return PasswordColors(
+      numbers: Colors.orange.shade300,
+      upper: theme.colorScheme.onSurface,
+      lower: Colors.red.shade300,
+      special: Colors.lightBlue.shade300,
+      other: Colors.grey.shade500,
+    );
+  }
+}
+
+List<TextSpan> buildColoredPasswordSpans(
+  String password, {
+  PasswordColors colors = PasswordColors.light,
+}) {
   final List<TextSpan> spans = [];
   const specialChars = '!@#\$%^&*()_+-=[]{}:;<>,.?/\\|`~"\'';
 
@@ -22,20 +66,15 @@ List<TextSpan> buildColoredPasswordSpans(String password) {
 
     // Determine color based on character type
     if (RegExp(r'^[0-9]$').hasMatch(char)) {
-      // Numbers: orange
-      charColor = Colors.orange;
+      charColor = colors.numbers;
     } else if (RegExp(r'^[A-Z]$').hasMatch(char)) {
-      // Upper case: black
-      charColor = Colors.black;
+      charColor = colors.upper;
     } else if (RegExp(r'^[a-z]$').hasMatch(char)) {
-      // Lower case: red
-      charColor = Colors.red;
+      charColor = colors.lower;
     } else if (specialChars.contains(char)) {
-      // Special characters: blue
-      charColor = Colors.blue;
+      charColor = colors.special;
     } else {
-      // Unknown (spaces, etc): grey
-      charColor = Colors.grey;
+      charColor = colors.other;
     }
 
     spans.add(
@@ -77,3 +116,19 @@ Widget buildColorLegendItem(String label, Color color) {
   );
 }
 
+
+/// The legend under a shown password, in the colours [buildColoredPasswordSpans]
+/// uses for [context]'s theme.
+Widget buildPasswordLegend(BuildContext context) {
+  final colors = PasswordColors.of(context);
+  return Wrap(
+    spacing: 8,
+    runSpacing: 4,
+    children: [
+      buildColorLegendItem('Numbers', colors.numbers),
+      buildColorLegendItem('Special', colors.special),
+      buildColorLegendItem('Upper', colors.upper),
+      buildColorLegendItem('Lower', colors.lower),
+    ],
+  );
+}

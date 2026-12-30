@@ -212,15 +212,20 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
             children: [
               // Header
               const SizedBox(height: 24),
-              Image.asset(
-                'assets/images/splash.png',
-                width: 120,
-                height: 120,
-                fit: BoxFit.contain,
+              Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(24),
+                  child: Image.asset(
+                    'assets/images/PocketSafe.png',
+                    width: 120,
+                    height: 120,
+                    fit: BoxFit.contain,
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
               const Text(
-                'Safeguard Mobile Passwords',
+                'Offline Safe',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 20,
@@ -230,7 +235,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
               ),
               const SizedBox(height: 32),
               Text(
-                _isLogin ? 'Login' : 'Create Account',
+                _isLogin ? 'Login' : 'Create User',
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.headlineMedium,
               ),
@@ -241,12 +246,12 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.red[100],
+                    color: Theme.of(context).colorScheme.errorContainer,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _errorMessage!,
-                    style: TextStyle(color: Colors.red[900]),
+                    style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
                   ),
                 ),
               if (_errorMessage != null) const SizedBox(height: 16),
@@ -322,7 +327,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: Colors.blue[50],
+                        color: Theme.of(context).colorScheme.secondaryContainer,
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -332,7 +337,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                         '• One lowercase letter\n'
                         '• One number\n'
                         r'• One special character (!@#$%^&*)',
-                        style: TextStyle(fontSize: 12, color: Colors.blue[900]),
+                        style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSecondaryContainer),
                       ),
                     ),
                     const SizedBox(height: 16),
@@ -353,7 +358,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                         width: 20,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : Text(_isLogin ? 'Login' : 'Create Account'),
+                    : Text(_isLogin ? 'Login' : 'Create User'),
               ),
               const SizedBox(height: 16),
 
@@ -391,8 +396,8 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                         },
                   child: Text(
                     _isLogin
-                        ? "Don't have an account? Register"
-                        : 'Already have an account? Login',
+                        ? "Don't have a user? Register"
+                        : 'Already have a user? Login',
                   ),
                 ),
               ),

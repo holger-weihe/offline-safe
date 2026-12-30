@@ -1,14 +1,18 @@
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
+import '../utils/status_colors.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/user.dart';
 import '../services/user_auth_service.dart';
 import '../services/database_service.dart';
 import '../services/certificate_service.dart';
 import '../services/configuration_manager.dart';
+import '../services/vault_type_store.dart';
 import '../services/biometric_auth_service.dart';
 import '../services/avatar_service.dart';
 import '../services/data_encryption_service.dart';
+import '../services/local_vault_store.dart';
+import '../utils/storage_scope.dart';
 import 'change_password_screen.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
@@ -201,7 +205,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       width: 40,
       child: Icon(
         Icons.person,
-        color: isCurrentUser ? Colors.blue : null,
+        color: isCurrentUser ? Theme.of(context).colorScheme.primary : null,
       ),
     );
   }
@@ -261,8 +265,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
           ElevatedButton(
             onPressed: () => Navigator.of(context).pop(true),
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
             ),
             child: const Text('Delete'),
           ),
@@ -296,6 +300,22 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     });
 
     try {
+      // Scopes of the user's other Safeguard vaults, read before the user's
+      // database is deleted. Their setups are stored outside the database.
+      final otherScopes = <String>[];
+      try {
+        final vaults = await LocalVaultStore(
+          databaseService: _databaseService,
+          encryptionService: DataEncryptionService(),
+          username: username,
+        ).listVaults();
+        for (final v in vaults.where((v) => v.isSafeguard && v.id != StorageScope.legacyVaultId)) {
+          otherScopes.add(StorageScope.forSafeguardVault(username, v.id));
+        }
+      } catch (e) {
+        appLog('[USER_DELETE] Could not list the Safeguard vaults of $username: $e');
+      }
+
       // Require password confirmation for deletion
       final result = await _userAuthService.deleteUser(
         username: username,
@@ -306,6 +326,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         // Delete all user-specific data
         await _certificateService.deleteCertificates(username: username);
         await _configManager.deleteConfig(username: username);
+        await VaultTypeStore().delete(username);
+        for (final scope in otherScopes) {
+          await _certificateService.deleteCertificates(username: scope);
+          await _configManager.deleteConfig(username: scope);
+          await VaultTypeStore().delete(scope);
+        }
         await _avatarService.deleteAvatar(username);
         await DataEncryptionService().deleteKey(username);
 
@@ -356,9 +382,9 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
               'Are you sure you want to delete user "${user.username}"?',
             ),
             const SizedBox(height: 16),
-            const Text(
+            Text(
               'This action cannot be undone. All data associated with this user will be permanently deleted.',
-              style: TextStyle(color: Colors.red),
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
             const SizedBox(height: 16),
             if (user.username != widget.currentUsername)
@@ -395,16 +421,16 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                     _handleDeleteUser(user.username, passwordController.text);
                   },
             style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.red,
-              foregroundColor: Colors.white,
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
             ),
             child: _isDeleting
-                ? const SizedBox(
+                ? SizedBox(
                     height: 20,
                     width: 20,
                     child: CircularProgressIndicator(
                       strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation(Colors.white),
+                      valueColor: AlwaysStoppedAnimation(Theme.of(context).colorScheme.onError),
                     ),
                   )
                 : const Text('Delete'),
@@ -418,7 +444,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Account Management'),
+        title: const Text('User Management'),
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back),
@@ -440,12 +466,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: Colors.red[100],
+                          color: Theme.of(context).colorScheme.errorContainer,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
                           _errorMessage!,
-                          style: TextStyle(color: Colors.red[900]),
+                          style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
                         ),
                       ),
                     if (_errorMessage != null) const SizedBox(height: 16),
@@ -465,7 +491,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
-                                color: Colors.blue[50],
+                                color: Theme.of(context).colorScheme.secondaryContainer,
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: TextField(
@@ -486,7 +512,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                             Container(
                               padding: const EdgeInsets.all(12),
                               decoration: BoxDecoration(
-                                color: Colors.blue[50],
+                                color: Theme.of(context).colorScheme.secondaryContainer,
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Column(
@@ -508,12 +534,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                       onTap: _pickAvatar,
                                       child: CircleAvatar(
                                         radius: 50,
-                                        backgroundColor: Colors.grey[300],
+                                        backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                                         backgroundImage: _avatarBase64 != null && _avatarBase64!.isNotEmpty
                                             ? MemoryImage(base64Decode(_avatarBase64!))
                                             : null,
                                         child: _avatarBase64 == null || _avatarBase64!.isEmpty
-                                            ? const Icon(Icons.person, size: 40, color: Colors.grey)
+                                            ? Icon(Icons.person, size: 40, color: Theme.of(context).colorScheme.onSurfaceVariant)
                                             : null,
                                       ),
                                     ),
@@ -534,8 +560,8 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                           icon: const Icon(Icons.delete),
                                           label: const Text('Delete'),
                                           style: ElevatedButton.styleFrom(
-                                            backgroundColor: Colors.red,
-                                            foregroundColor: Colors.white,
+                                            backgroundColor: Theme.of(context).colorScheme.error,
+                                            foregroundColor: Theme.of(context).colorScheme.onError,
                                           ),
                                         ),
                                     ],
@@ -625,7 +651,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                               return Card(
                                 margin: const EdgeInsets.only(bottom: 8),
                                 color: isCurrentUser
-                                    ? Colors.blue[50]
+                                    ? Theme.of(context).colorScheme.secondaryContainer
                                     : null,
                                 child: ListTile(
                                   leading: _buildUserAvatar(
@@ -651,10 +677,10 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                           'Last login: ${user.lastLogin!.toString().split('.')[0]}',
                                         ),
                                       if (user.biometricEnabled)
-                                        const Text(
+                                        Text(
                                           'Biometric: Enabled',
                                           style: TextStyle(
-                                            color: Colors.green,
+                                            color: StatusColors.of(context, StatusKind.success).accent,
                                           ),
                                         ),
                                     ],

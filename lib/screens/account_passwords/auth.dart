@@ -102,6 +102,10 @@ extension _VaultAuth on _AccountPasswordsScreenState {
   /// Ask the user for their Safeguard password. Returns null if cancelled.
   Future<String?> _promptForSafeguardPassword(String username) async {
     if (!mounted) return null;
+    // Drop focus first: when the dialog closes, Flutter gives focus back to
+    // whatever had it before, and if that was the search field the keyboard
+    // pops up over the vault while it loads.
+    FocusManager.instance.primaryFocus?.unfocus();
     return showDialog<String>(
       context: context,
       barrierDismissible: false,
@@ -124,7 +128,7 @@ extension _VaultAuth on _AccountPasswordsScreenState {
       _setState(() {
         _isOfflineMode = false;
       });
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null && user.isOffline) {
         await _databaseService.updateUser(user.copyWith(isOffline: false));
       }
@@ -155,7 +159,7 @@ extension _VaultAuth on _AccountPasswordsScreenState {
         _isOfflineMode = false;
       });
       // Update user preference to online mode
-      final user = await _databaseService.getUser(widget.currentUsername!);
+      final user = await _databaseService.getUser(widget.localUsername ?? widget.currentUsername!);
       if (user != null) {
         final updatedUser = user.copyWith(isOffline: false);
         await _databaseService.updateUser(updatedUser);

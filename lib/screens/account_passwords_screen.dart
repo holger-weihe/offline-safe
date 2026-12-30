@@ -1,12 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
-import 'package:flutter/services.dart';
+import '../utils/status_colors.dart';
 import 'package:collection/collection.dart';
 import '../models/account_tree.dart';
 import '../models/cached_account.dart';
 import '../models/auth_token.dart';
 import '../services/configuration_manager.dart';
 import '../services/safeguard_service.dart';
+import '../services/vault_type_store.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
 
@@ -16,12 +18,18 @@ import '../services/certificate_service.dart';
 import 'setup_screen.dart';
 import '../widgets/password_display.dart';
 import '../widgets/safeguard_password_dialog.dart';
+import '../widgets/edit_account_screen.dart';
+import '../widgets/entry_details_view.dart';
+import '../utils/secure_clipboard.dart';
+import '../utils/time_ago.dart';
+import '../widgets/share_account_screen.dart';
 
 part 'account_passwords/auth.dart';
 part 'account_passwords/offline.dart';
 part 'account_passwords/account_data.dart';
 part 'account_passwords/password_fetch.dart';
 part 'account_passwords/account_cards.dart';
+part 'account_passwords/account_details.dart';
 
 /// Describe a password-cache entry for debug logs without exposing secrets.
 String _redactCacheEntry(Map<String, dynamic>? entry) {
@@ -35,7 +43,13 @@ class AccountPasswordsScreen extends StatefulWidget {
   final ConfigurationManager configManager;
   final SafeguardService safeguardService;
   final Function(VoidCallback)? onScreenReady;
+  /// Storage scope of this Safeguard vault: configuration, certificate,
+  /// vault type and offline cache are kept under it (see StorageScope).
   final String? currentUsername;
+
+  /// The logged-in local user, for settings kept on the user (offline mode).
+  /// Defaults to [currentUsername].
+  final String? localUsername;
   final ValueChanged<int>? onNavigateToScreen;
   final VoidCallback? onLogout;
   final Function(AuthToken?)? onSessionToken;
@@ -51,6 +65,7 @@ class AccountPasswordsScreen extends StatefulWidget {
     required this.safeguardService,
     this.onScreenReady,
     this.currentUsername,
+    this.localUsername,
     this.onNavigateToScreen,
     this.onLogout,
     this.onSessionToken,
@@ -70,14 +85,15 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   bool _isOfflineMode = true;
   bool _isFetchingAllPasswords = false; // ← PREVENT concurrent password caching
   String? _errorMessage;
+  // When the offline copy was last written, for the status row.
+  DateTime? _cachedAt;
+  Timer? _ageTimer;
   String? _lastLoadedUsername; // Track which user's data is currently loaded
   AccountsDataResponse? _accountsData; // Current view data: DB in offline mode, API in online mode
   final Map<String, dynamic> _folders = {};
   final Map<String, bool> _expandedNodes = {};
   final Map<String, Map<String, dynamic>> _passwordCache = {};
 
-  final Map<String, bool> _passwordVisibility =
-      {}; // Track which passwords are shown
   final Map<String, Map<String, dynamic>> _accountsById =
       {}; // Accounts keyed by ID for fast lookup
   late TextEditingController _searchController;
@@ -89,9 +105,38 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
   String _sortOrder = 'asc'; // Sort order for account list ('asc' or 'desc')
   final List<Map<String, dynamic>> _flatAccountList = []; // Cached flat account list
 
+  // Two-pane layout on wide screens: the entry shown in the right pane.
+  bool _twoPane = false;
+  Map<String, dynamic>? _selectedAccount;
+
+  // Vault type seen the last time the vault was loaded online, kept across
+  // app restarts so the offline vault knows it too.
+  final VaultTypeStore _vaultTypeStore = VaultTypeStore();
+  VaultType? _storedVaultType;
+
+  /// The appliance's vault type: from the online data, or else the one
+  /// remembered from the last online load. Null if never loaded online.
+  VaultType? get _vaultType => _accountsData?.vaultType ?? _storedVaultType;
+
+  /// A Personal vault has no folders, so it is shown as a list only and
+  /// the Tree View switch is hidden.
+  bool get _isPersonalVault => _vaultType == VaultType.personal;
+  bool get _showListView => _isListViewMode || _isPersonalVault;
+
   /// [setState] for the part files (account_passwords/), whose extension
   /// methods may not call the protected [setState] directly.
   void _setState(VoidCallback fn) => setState(fn);
+
+  /// Changes on every [setState], so an open entry details page
+  /// (account_passwords/account_details.dart), which is a route of its own,
+  /// rebuilds when a password arrives or the vault reloads.
+  final ValueNotifier<int> _vaultChanged = ValueNotifier(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _vaultChanged.value++;
+  }
 
   @override
   void initState() {
@@ -101,7 +146,41 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     _certificateService = CertificateService();
     _searchController = TextEditingController();
     _searchController.addListener(_onSearchChanged);
+    _loadStoredVaultType();
     _initializeOfflineMode();
+    unawaited(_refreshCacheTime());
+    // Keeps "Offline copy saved 5 min ago" current.
+    _ageTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted && _isOfflineMode) setState(() {});
+    });
+  }
+
+  /// Reads when this vault's offline copy was last written.
+  Future<void> _refreshCacheTime() async {
+    final scope = widget.currentUsername;
+    if (scope == null) return;
+    final cachedAt = await _databaseService.getLatestCacheTime(scope);
+    if (mounted && cachedAt != _cachedAt) {
+      setState(() => _cachedAt = cachedAt);
+    }
+  }
+
+  /// Read the vault type remembered for the current user.
+  Future<void> _loadStoredVaultType() async {
+    final username = widget.currentUsername;
+    if (username == null) return;
+    final vaultType = await _vaultTypeStore.load(username);
+    if (!mounted || username != widget.currentUsername) return;
+    setState(() => _storedVaultType = vaultType);
+  }
+
+  /// Remember the vault type from freshly loaded online data.
+  void _rememberVaultType(AccountsDataResponse? data) {
+    final vaultType = data?.vaultType;
+    final username = widget.currentUsername;
+    if (vaultType == null || username == null || vaultType == _storedVaultType) return;
+    _storedVaultType = vaultType;
+    _vaultTypeStore.save(username, vaultType);
   }
 
   @override
@@ -125,24 +204,30 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
       _folders.clear();
       _accountsById.clear();
       _passwordCache.clear();
-      _passwordVisibility.clear();
       _expandedNodes.clear();
       _flatAccountList.clear();
       _searchController.clear();
       _searchQuery = '';
       _errorMessage = null;
+      _selectedAccount = null;
       _isOfflineMode = true;
       _isListViewMode = false;
-      
+      _storedVaultType = null;
+      _cachedAt = null;
+
       // Reload for new user
+      _loadStoredVaultType();
       _initializeOfflineMode();
+      unawaited(_refreshCacheTime());
     }
   }
 
   @override
   void dispose() {
+    _ageTimer?.cancel();
     _searchController.removeListener(_onSearchChanged);
     _searchController.dispose();
+    _vaultChanged.dispose();
     super.dispose();
   }
 
@@ -150,6 +235,12 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     setState(() {
       _searchQuery = _searchController.text.toLowerCase();
     });
+  }
+
+  /// Sets the search field, for example from a search result on the
+  /// Vaults screen. Called by the parent through its key.
+  void setSearchQuery(String query) {
+    _searchController.text = query;
   }
 
   void _toggleViewMode() {
@@ -173,23 +264,6 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
         _loadAccountData();
       }
     }
-  }
-
-  void _togglePasswordVisibility(String accountId) {
-    setState(() {
-      _passwordVisibility[accountId] =
-          !(_passwordVisibility[accountId] ?? false);
-    });
-  }
-
-  void _copyToClipboard(String value) {
-    Clipboard.setData(ClipboardData(text: value));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Copied to clipboard'),
-        duration: Duration(seconds: 2),
-      ),
-    );
   }
 
   /// Lower-case text a search is matched against: the name shown on the
@@ -442,11 +516,11 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(Icons.search_off, size: 64, color: Colors.grey.shade400),
+              Icon(Icons.search_off, size: 64, color: Theme.of(context).colorScheme.outline),
               const SizedBox(height: 16),
               Text(
                 'No accounts match "$_searchQuery"',
-                style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+                style: TextStyle(fontSize: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -523,35 +597,119 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
     );
   }
 
+  /// Says whether the vault shows live data or the offline copy, and how
+  /// old that copy is. The switch next to it changes the mode.
+  Widget _buildModeStatus(BuildContext context) {
+    final theme = Theme.of(context);
+    final online = !_isOfflineMode;
+    final cachedAt = _cachedAt;
+    final detail = online
+        ? 'Live data from Safeguard'
+        : cachedAt == null
+            ? 'No offline copy yet'
+            : 'Offline copy saved ${describeAge(cachedAt)}';
+    return Row(
+      children: [
+        Icon(
+          online ? Icons.cloud_done : Icons.cloud_off,
+          color: online ? theme.colorScheme.primary : theme.colorScheme.tertiary,
+        ),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                online ? 'Online' : 'Offline',
+                style: theme.textTheme.titleSmall,
+              ),
+              Text(
+                detail,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Room below the last entry so the "Add entry" button does not cover it.
+  EdgeInsets get _listBottomPadding =>
+      EdgeInsets.only(bottom: _isOfflineMode ? 0 : 88);
+
+  /// The entry list or tree, which can be pulled down to reload it from
+  /// Safeguard while online.
+  Widget _buildEntries() {
+    final scrollView = SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: _listBottomPadding,
+      child: _showListView ? _buildAccountListSection() : _buildTreeViewSection(),
+    );
+    return RefreshIndicator(
+      onRefresh: _loadAccountData,
+      notificationPredicate: (notification) => !_isOfflineMode && notification.depth == 0,
+      child: scrollView,
+    );
+  }
+
+  /// The right pane of the two-pane layout: the chosen entry's details.
+  Widget _buildDetailsPane() {
+    final selected = _selectedAccount;
+    final id = selected?['Id']?.toString();
+    // Gone after a reload, for example deleted elsewhere.
+    final gone = id != null && !_isLoading && _accountsById.isNotEmpty && !_accountsById.containsKey(id);
+    if (selected == null || id == null || gone) return const NoEntrySelected();
+    return _AccountDetailsPage(
+      key: ValueKey('pane-$id'),
+      vault: this,
+      account: selected,
+      embedded: true,
+      onDeleted: () => setState(() => _selectedAccount = null),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, constraints) {
+      _twoPane = constraints.maxWidth >= twoPaneMinWidth;
+      final vault = _buildVault(context);
+      if (!_twoPane) return vault;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: (constraints.maxWidth * 0.45).clamp(360.0, 480.0), child: vault),
+          const VerticalDivider(width: 1),
+          Expanded(child: _buildDetailsPane()),
+        ],
+      );
+    });
+  }
+
+  Widget _buildVault(BuildContext context) {
     return Scaffold(
       // AppBar is handled by main.dart in the parent scaffold
+      // New entries go straight to Safeguard, so only online.
+      floatingActionButton: !_isOfflineMode && _accountsData != null && !_isLoading
+          ? FloatingActionButton.extended(
+              onPressed: _addAccount,
+              icon: const Icon(Icons.add),
+              label: const Text('Add entry'),
+            )
+          : null,
       body: Column(
         children: [
-          // Offline/Online toggle
+          // Online/offline status and switch
           Container(
-            padding: const EdgeInsets.all(12),
-            color: Colors.grey[100],
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            color: Theme.of(context).colorScheme.surfaceContainer,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      _isOfflineMode ? Icons.cloud_off : Icons.cloud,
-                      color: _isOfflineMode ? Colors.orange : Colors.blue,
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'Online',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
+                Expanded(child: _buildModeStatus(context)),
                 // On = online, off = offline with the cached passwords.
                 Switch(
                   value: !_isOfflineMode,
@@ -590,18 +748,19 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
               ),
             ),
           ),
-          // View Mode toggle
+          // View Mode toggle; a Personal vault has no folders, so no toggle.
+          if (!_isPersonalVault)
           Container(
             padding: const EdgeInsets.all(12),
-            color: Colors.grey[100],
+            color: Theme.of(context).colorScheme.surfaceContainer,
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Row(
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.account_tree,
-                      color: Colors.blue,
+                      color: Theme.of(context).colorScheme.primary,
                     ),
                     const SizedBox(width: 8),
                     const Text(
@@ -624,11 +783,7 @@ class _AccountPasswordsScreenState extends State<AccountPasswordsScreen> {
             ),
           ),
           // Content - show list or tree based on mode
-          Expanded(
-            child: _isListViewMode
-                ? SingleChildScrollView(child: _buildAccountListSection())
-                : SingleChildScrollView(child: _buildTreeViewSection()),
-          ),
+          Expanded(child: _buildEntries()),
         ],
       ),
     );

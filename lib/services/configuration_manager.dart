@@ -55,6 +55,19 @@ class ConfigurationManager extends ChangeNotifier {
     }
   }
 
+  /// The server address stored for [username] (or a Safeguard vault scope),
+  /// without loading that configuration. Null when none is stored.
+  Future<String?> storedServerAddress(String username) async {
+    try {
+      final configJson = await _storage.read(key: _getConfigKey(username));
+      if (configJson == null) return null;
+      final jsonData = jsonDecode(configJson) as Map<String, dynamic>;
+      return jsonData['serverAddress'] as String?;
+    } catch (e) {
+      return null;
+    }
+  }
+
   /// Save configuration for a specific user
   Future<void> saveConfig(SafeguardConfig newConfig, {String? username}) async {
     try {

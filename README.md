@@ -1,6 +1,8 @@
-# Mobile Password Client for Safeguard 
+# Offline Safe
 
-A Flutter application for secure account and password management with One Identity Safeguard for Privileged Passwords integration.
+<img src="assets/images/PocketSafe.png" width="96" alt="Offline Safe logo" />
+
+Offline Safe is a Flutter application for secure account and password management with One Identity Safeguard for Privileged Passwords integration.
 
 ## Disclaimer
 
@@ -8,16 +10,48 @@ This app is provided as-is with no support. This is a private project and has no
 
 ## Overview
 
-This repository contains a cross-platform Flutter app that helps users manage accounts, passwords, and API requests using secure local storage, encryption, and biometric authentication.
+This repository contains a cross-platform Flutter app that helps users manage accounts and passwords using secure local storage, encryption, and biometric authentication.
 
 Key features:
 - Secure account authentication and session handling
-- Password vault and account management screens
+- A Vaults start screen with local vaults kept on the device and one or more Safeguard vaults
+- Password vault and user management screens
 - Local encrypted storage using `flutter_secure_storage` and `sqflite`
 - Biometric login support via `local_auth`
 - Client certificate login and server certificate pinning
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
+- Search across all vaults, swipe actions and pull to refresh
+- Copied passwords are cleared from the clipboard after 30 seconds
+- Light and dark theme, and a two-pane layout on wide screens
 - Support for Android, iOS, macOS, Windows, and Linux
+
+## Vaults
+
+After login, the app opens the **Vaults** screen. It starts empty; tap **Add vault** to create one:
+
+- **Local vault**: a vault kept only on this device. Its entries (name, account name, URL, password and notes, with the password generator) are encrypted with the logged-in user's key. Local vaults are not synced or backed up, and are lost when the app is uninstalled.
+- **Safeguard vault**: turn on **Safeguard vault** to connect to a Safeguard appliance. The app then opens Safeguard Setup for it, and tapping the vault opens its Password Vault. You can add several Safeguard vaults, for example for different appliances or users. Each keeps its own setup, certificates and offline cache.
+
+Only one Safeguard vault is connected at a time. Opening a different one logs out of the current appliance and asks for a login again, so no session is kept for an appliance you are not using.
+
+Use the pencil next to a vault to rename or delete it. For a Safeguard vault, the same dialog has a **Safeguard Setup** button. Deleting a Safeguard vault removes its setup, certificates and offline cache from the device, not anything on the appliance. If you used an earlier version of the app, your existing Safeguard setup appears as a Safeguard vault named "Safeguard".
+
+## Working with vaults and entries
+
+- **Search**: the field on the Vaults screen searches the entries of all vaults at once. Tap a result to open it. Safeguard vaults are searched in their offline copy, so entries added on the appliance since the last load are found only after the vault is opened again.
+- **Vault status**: each Safeguard vault in the list shows its address and how old its offline copy is. The vault you are logged in to is marked **Connected**. Inside a Safeguard vault, the row at the top says whether you see **Online** (live data from Safeguard) or **Offline** data, and how old the offline copy is.
+- **Entry details**: tap an entry to open its details. Every field has a copy button, and the password is colour-coded by character type when shown.
+- **Swipe actions**: in an entry list, swipe right to copy the password and swipe left to delete the entry (after a confirmation). For Safeguard entries, deleting works only online and only for entries you may change.
+- **Pull to refresh**: in an online Safeguard vault, pull the list down to load it again from the appliance.
+- **Password strength**: when you change or generate a password, a bar under it shows how strong it is.
+- **Two panes**: on screens at least 840 dp wide, such as tablets or a phone in landscape, the list and the selected entry are shown side by side.
+- **Theme**: the app follows the device's light or dark setting.
+- Press **Back** twice on the Vaults screen to leave the app.
+
+### Password safety
+
+- A copied password is removed from the clipboard after 30 seconds, and straight away when you log out. On Android it is marked as sensitive, so Android 13 and later do not show it in the clipboard preview. On iOS the clipboard is cleared only while the app is open.
+- A shown password hides itself again after 30 seconds, and whenever the app goes to the background.
 
 ## Logging in to Safeguard
 
@@ -124,10 +158,11 @@ Main dependencies used by the app:
 
 ## Screenshots
 
-| Screenshot | Screenshot |
-| --- | --- |
-| <div align="center"><img src="assets/APITest.png" width="180" alt="APITest.png" /><br/>APITest.png</div> | <div align="center"><img src="assets/AccountDetails.png" width="180" alt="AccountDetails.png" /><br/>AccountDetails.png</div> |
-| <div align="center"><img src="assets/AccountManagement.png" width="180" alt="AccountManagement.png" /><br/>AccountManagement.png</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="CertificateSetup.png" /><br/>CertificateSetup.png</div> |
-| <div align="center"><img src="assets/CreateAccount.png" width="180" alt="CreateAccount.png" /><br/>CreateAccount.png</div> | <div align="center"><img src="assets/LoginScreen.png" width="180" alt="LoginScreen.png" /><br/>LoginScreen.png</div> |
-| <div align="center"><img src="assets/OfflineListView.png" width="180" alt="OfflineListView.png" /><br/>OfflineListView.png</div> | <div align="center"><img src="assets/OnlineTreeView.png" width="180" alt="OnlineTreeView.png" /><br/>OnlineTreeView.png</div> |
-| <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="PasswordSetup.png" /><br/>PasswordSetup.png</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="SafeguardSetup.png" /><br/>SafeguardSetup.png</div> |
+| | | |
+| --- | --- | --- |
+| <div align="center"><img src="assets/LoginScreen.png" width="180" alt="Login" /><br/>Login</div> | <div align="center"><img src="assets/CreateUser.png" width="180" alt="Create user" /><br/>Create user</div> | <div align="center"><img src="assets/OnlineTreeView.png" width="180" alt="Vault, tree view (online)" /><br/>Vault, tree view (online)</div> |
+| <div align="center"><img src="assets/Vaults.png" width="180" alt="Vaults" /><br/>Vaults</div> | <div align="center"><img src="assets/AddVault.png" width="180" alt="Add vault" /><br/>Add vault</div> | <div align="center"><img src="assets/LocalVault.png" width="180" alt="Local vault" /><br/>Local vault</div> |
+| <div align="center"><img src="assets/OfflineListView.png" width="180" alt="Vault, list view (offline)" /><br/>Vault, list view (offline)</div> | <div align="center"><img src="assets/AccountDetails.png" width="180" alt="Entry details" /><br/>Entry details</div> | <div align="center"><img src="assets/EditEntry.png" width="180" alt="Edit entry with password generator" /><br/>Edit entry with password generator</div> |
+| <div align="center"><img src="assets/ShareEntry.png" width="180" alt="Share entry" /><br/>Share entry</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="Safeguard Setup" /><br/>Safeguard Setup</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="Certificate login setup" /><br/>Certificate login setup</div> |
+| <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="Password login setup" /><br/>Password login setup</div> | <div align="center"><img src="assets/BrowserLoginSetup.png" width="180" alt="Browser login setup" /><br/>Browser login setup</div> | <div align="center"><img src="assets/AccountManagement.png" width="180" alt="User management" /><br/>User management</div> |
+| <div align="center"><img src="assets/DarkMode.png" width="180" alt="Entry details in the dark theme" /><br/>Dark theme</div> | | |

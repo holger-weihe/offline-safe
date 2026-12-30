@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import '../utils/status_colors.dart';
 import '../services/user_auth_service.dart';
 import '../services/database_service.dart';
 
@@ -133,12 +134,12 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.green[100],
+                    color: StatusColors.of(context, StatusKind.success).background,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _successMessage!,
-                    style: TextStyle(color: Colors.green[900]),
+                    style: TextStyle(color: StatusColors.of(context, StatusKind.success).foreground),
                   ),
                 ),
               if (_successMessage != null) const SizedBox(height: 16),
@@ -148,12 +149,12 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: Colors.red[100],
+                    color: Theme.of(context).colorScheme.errorContainer,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
                     _errorMessage!,
-                    style: TextStyle(color: Colors.red[900]),
+                    style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer),
                   ),
                 ),
               if (_errorMessage != null) const SizedBox(height: 16),
@@ -239,7 +240,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
               Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.blue[50],
+                  color: Theme.of(context).colorScheme.secondaryContainer,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
@@ -249,7 +250,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                   '• One lowercase letter\n'
                   '• One number\n'
                   r'• One special character (!@#$%^&*)',
-                  style: TextStyle(fontSize: 12, color: Colors.blue[900]),
+                  style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.onSecondaryContainer),
                 ),
               ),
               const SizedBox(height: 24),
