@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- AppCompat themes: on Android 9 and older the fingerprint prompt of
-         androidx.biometric is an AppCompat dialog and needs one. -->
+    <!-- Used up to Android 9: there the fingerprint prompt of androidx.biometric
+         is an AppCompat dialog and needs an AppCompat theme. Android 10 and
+         later use the platform themes in values-v29/ and values-night-v29/. -->
     <!-- Theme applied to the Android Window while the process is starting when the OS's Dark Mode setting is on -->
     <style name="LaunchTheme" parent="Theme.AppCompat.NoActionBar">
         <!-- Show a splash screen on the activity. Automatically removed when
