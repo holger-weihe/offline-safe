@@ -14,6 +14,7 @@ import 'screens/authentication_screen.dart';
 import 'screens/account_management_screen.dart';
 import 'screens/backup_screen.dart';
 import 'services/backup_service.dart';
+import 'services/pending_vault_store.dart';
 import 'screens/setup_screen.dart';
 import 'screens/vaults_screen.dart';
 import 'services/local_vault_store.dart';
@@ -175,7 +176,36 @@ class _AppNavigatorState extends State<AppNavigator> {
     } catch (e) {
       appLog('[MAIN] Could not list the existing Safeguard setup as a vault: $e');
     }
+    await _removeNeverSavedVaults(username);
     if (mounted) setState(() => _vaultsRefresh++);
+  }
+
+  /// Removes Safeguard vaults whose Setup was never saved, for example
+  /// because Android ended the app while a file picker was open, or the user
+  /// logged out during Setup.
+  Future<void> _removeNeverSavedVaults(String username) async {
+    final pending = PendingVaultStore();
+    final ids = await pending.load(username);
+    if (ids.isEmpty) return;
+    try {
+      final vaults = await _vaultStore(username).listVaults();
+      for (final id in ids) {
+        final matches = vaults.where((v) => v.id == id && v.isSafeguard);
+        if (matches.isNotEmpty) {
+          final vault = matches.first;
+          final scope = StorageScope.forSafeguardVault(username, vault.id);
+          final saved = await _configManager.storedServerAddress(scope) != null;
+          if (!saved) {
+            appLog('[VAULTS] Removing the never-saved Safeguard vault "${vault.name}"');
+            await _deleteSafeguardData(vault);
+            await _vaultStore(username).deleteVault(vault.id);
+          }
+        }
+        await pending.remove(username, id);
+      }
+    } catch (e) {
+      appLog('[VAULTS] Could not remove never-saved vaults: $e');
+    }
   }
 
   LocalVaultStore _vaultStore(String username) => LocalVaultStore(
@@ -295,6 +325,11 @@ class _AppNavigatorState extends State<AppNavigator> {
 
   Future<void> _openNewSafeguardVault(LocalVault vault) async {
     _pendingNewVault = vault;
+    // Also remembered on the device, in case the app is ended before the
+    // Setup is saved.
+    if (_currentUser != null) {
+      await PendingVaultStore().add(_currentUser!.username, vault.id);
+    }
     await _openSafeguardSetup(vault, openVaultAfterSave: true);
   }
 
@@ -308,6 +343,7 @@ class _AppNavigatorState extends State<AppNavigator> {
     try {
       await _deleteSafeguardData(vault);
       await _vaultStore(_currentUser!.username).deleteVault(vault.id);
+      await PendingVaultStore().remove(_currentUser!.username, vault.id);
     } catch (e) {
       appLog('[VAULTS] Could not remove the unsaved vault: $e');
     }
@@ -658,7 +694,13 @@ class _AppNavigatorState extends State<AppNavigator> {
             onConfigSaved: () async {
               // Config saved, reload services
               await _reloadSafeguardService();
-              if (_configManager.hasConfig) _pendingNewVault = null;
+              if (_configManager.hasConfig) {
+                _pendingNewVault = null;
+                final saved = _activeVault;
+                if (saved != null && _currentUser != null) {
+                  await PendingVaultStore().remove(_currentUser!.username, saved.id);
+                }
+              }
               if (_openVaultAfterSetup && _configManager.hasConfig && mounted) {
                 setState(() {
                   _openVaultAfterSetup = false;
