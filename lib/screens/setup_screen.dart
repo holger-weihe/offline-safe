@@ -42,10 +42,14 @@ class SetupScreen extends StatefulWidget {
   });
 
   @override
-  State<SetupScreen> createState() => _SetupScreenState();
+  State<SetupScreen> createState() => SetupScreenState();
 }
 
-class _SetupScreenState extends State<SetupScreen> {
+class SetupScreenState extends State<SetupScreen> {
+  /// Saves the Setup as the Save Configuration button does. Returns false
+  /// if it could not be saved; the reason is shown on the screen.
+  Future<bool> save() => _saveConfiguration();
+
   final _serverAddressController = TextEditingController();
   final _passwordLoginUsernameController = TextEditingController();
   final _passwordLoginPasswordController = TextEditingController();
@@ -424,9 +428,23 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  Future<void> _saveConfiguration() async {
+  Future<bool> _saveConfiguration() async {
     final serverAddress = _requireAddress();
-    if (serverAddress == null) return;
+    if (serverAddress == null) return false;
+
+    // A username without a provider would save a Password Login that can
+    // never log in.
+    if (_passwordLoginUsernameController.text.trim().isNotEmpty &&
+        _selectedAuthProvider == null) {
+      const message = 'Password Login has a username but no authentication '
+          'provider. Choose the provider under Password Login, or clear the '
+          'username, then save again.';
+      setState(() => _errorMessage = message);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(message), duration: Duration(seconds: 5)),
+      );
+      return false;
+    }
 
     setState(() => _isLoading = true);
 
@@ -488,11 +506,13 @@ class _SetupScreenState extends State<SetupScreen> {
       }
 
       widget.onConfigSaved();
+      return true;
     } catch (e) {
       setState(() {
         _errorMessage = 'Failed to save configuration: $e';
         _isLoading = false;
       });
+      return false;
     }
   }
 
@@ -578,22 +598,36 @@ class _SetupScreenState extends State<SetupScreen> {
             },
           ];
         }
+        // Keep the selection when the list changes, e.g. from the built-in
+        // "local" entry to the appliance's "Local" after trusting its
+        // certificate: match by provider id, then by name ignoring case.
+        final previous = _selectedAuthProvider;
+        final match = previous == null
+            ? null
+            : matchAuthProvider(providers, previous, _selectedProviderData, _savedRstsProviderId);
         setState(() {
           _authenticationProviders = providers;
           appLog('[PROVIDERS] Updated UI with ${_authenticationProviders.length} providers');
-          // Keep existing selection if it's still valid
-          if (_selectedAuthProvider != null && !providers.any((p) => p['Name'] == _selectedAuthProvider)) {
+          if (previous != null && match == null) {
             _selectedAuthProvider = null;
             _selectedProviderData = null;
-          } else if (_selectedAuthProvider != null) {
-            // Update the provider data for the selected provider
-            _selectedProviderData = providers.firstWhere(
-              (p) => p['Name'] == _selectedAuthProvider,
-              orElse: () => {},
-            );
+          } else if (match != null) {
+            _selectedAuthProvider = match['Name'] as String?;
+            _selectedProviderData = match;
           }
           _errorMessage = null;
         });
+        if (previous != null && match == null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                'The authentication provider "$previous" is not on this appliance. '
+                'Choose one under Password Login.',
+              ),
+              duration: const Duration(seconds: 5),
+            ),
+          );
+        }
       }
     } catch (e) {
       appLog('[PROVIDERS] ✗ Unexpected error in _loadAuthenticationProviders: $e');
@@ -1233,6 +1267,9 @@ class _SetupScreenState extends State<SetupScreen> {
                       )
                     else
                       DropdownButtonFormField<String>(
+                        // initialValue is only read when the field is created:
+                        // rebuild it when the selection or the list changes.
+                        key: ValueKey('provider-$_selectedAuthProvider-${_authenticationProviders.length}'),
                         initialValue: _selectedAuthProvider,
                         decoration: const InputDecoration(
                           border: OutlineInputBorder(),
@@ -1378,4 +1415,46 @@ class _SetupScreenState extends State<SetupScreen> {
       ),
     );
   }
+}
+
+/// Finds [selected] in a new provider list: the same name, else the same
+/// provider id (RstsProviderId or the end of RstsProviderScope, as the
+/// built-in "local" entry has), else the same name ignoring case.
+@visibleForTesting
+Map<String, dynamic>? matchAuthProvider(
+  List<Map<String, dynamic>> providers,
+  String selected,
+  Map<String, dynamic>? selectedData,
+  String? savedRstsProviderId,
+) {
+  String? idOf(Map<String, dynamic>? p) {
+    if (p == null) return null;
+    final id = p['RstsProviderId'];
+    if (id is String && id.isNotEmpty) return id.toLowerCase();
+    final scope = p['RstsProviderScope'];
+    if (scope is String && scope.contains(':')) {
+      return scope.substring(scope.lastIndexOf(':') + 1).toLowerCase();
+    }
+    return null;
+  }
+
+  for (final p in providers) {
+    if (p['Name'] == selected) return p;
+  }
+  final ids = {
+    idOf(selectedData),
+    savedRstsProviderId?.toLowerCase(),
+  }.whereType<String>().toSet();
+  if (ids.isNotEmpty) {
+    for (final p in providers) {
+      final id = idOf(p);
+      if (id != null && ids.contains(id)) return p;
+    }
+  }
+  final lower = selected.toLowerCase();
+  for (final p in providers) {
+    final name = p['Name'];
+    if (name is String && name.toLowerCase() == lower) return p;
+  }
+  return null;
 }

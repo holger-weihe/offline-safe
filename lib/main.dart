@@ -96,6 +96,7 @@ class _AppNavigatorState extends State<AppNavigator> {
   // saving, so no half-made vault stays in the list.
   LocalVault? _pendingNewVault;
   GlobalKey<State<AccountPasswordsScreen>> _accountPasswordsKey = GlobalKey();
+  GlobalKey<SetupScreenState> _setupKey = GlobalKey();
 
   /// The Safeguard vault whose Setup and Password Vault are shown, and its
   /// storage scope. Only one Safeguard appliance is connected at a time.
@@ -256,6 +257,7 @@ class _AppNavigatorState extends State<AppNavigator> {
       _activeVault = vault;
       _activeScope = scope;
       _accountPasswordsKey = GlobalKey(); // A fresh vault screen for this appliance
+      _setupKey = GlobalKey(); // and a fresh Setup screen
     });
   }
 
@@ -645,7 +647,7 @@ class _AppNavigatorState extends State<AppNavigator> {
             const SizedBox.shrink()
           else
           SetupScreen(
-            key: ValueKey('setup-$scope'),
+            key: _setupKey,
             configManager: _configManager,
             onConfigSaved: () async {
               // Config saved, reload services
@@ -765,6 +767,63 @@ class _AppNavigatorState extends State<AppNavigator> {
   }
 
   void _showVaults() {
+    // Leaving the Setup of a new vault that was never saved: ask first.
+    if (_pendingNewVault != null &&
+        _currentScreenIndex == _setupIndex &&
+        !_configManager.hasConfig) {
+      unawaited(_confirmLeaveNewVault());
+      return;
+    }
+    _leaveToVaults();
+  }
+
+  /// Asks whether to save, keep editing, or remove a new Safeguard vault
+  /// whose Setup has not been saved yet.
+  Future<void> _confirmLeaveNewVault() async {
+    final vault = _pendingNewVault;
+    if (vault == null) return;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded),
+        title: const Text('Save the Setup?'),
+        content: Text(
+          'The Safeguard vault "${vault.name}" has not been saved yet. '
+          'If you leave Setup without saving, the vault is removed.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'remove'),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(dialogContext).colorScheme.error,
+            ),
+            child: const Text('Remove vault'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, 'stay'),
+            child: const Text('Keep editing'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, 'save'),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    switch (choice) {
+      case 'remove':
+        _leaveToVaults();
+      case 'save':
+        // On success the Setup opens the new vault (onConfigSaved); otherwise
+        // it stays open and shows what is missing.
+        await _setupKey.currentState?.save();
+      default:
+        break; // Keep editing
+    }
+  }
+
+  void _leaveToVaults() {
     if (_pendingNewVault != null) unawaited(_discardPendingVault());
     setState(() {
       _openVaultAfterSetup = false;
