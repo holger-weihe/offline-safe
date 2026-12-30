@@ -22,6 +22,7 @@ Key features:
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
 - Search across all vaults, swipe actions and pull to refresh
 - Copied passwords are cleared from the clipboard after 30 seconds
+- The app locks after a few minutes without use and after time in the background
 - Encrypted, password-protected backup and restore of a user's data
 - Light and dark theme, and a two-pane layout on wide screens
 - Support for Android, iOS, macOS, Windows, and Linux
@@ -53,6 +54,7 @@ Use the pencil next to a vault to rename or delete it. For a Safeguard vault, th
 
 - A copied password is removed from the clipboard after 30 seconds, and straight away when you log out. On Android it is marked as sensitive, so Android 13 and later do not show it in the clipboard preview. On iOS the clipboard is cleared only while the app is open.
 - A shown password hides itself again after 30 seconds, and whenever the app goes to the background.
+- The app locks after a period without use: 5 minutes by default, adjustable from 1 to 30 minutes per user in **User Management**. It also locks when it comes back after more than 30 seconds in the background. Choosing a file, saving a backup, picking an avatar and browser login don't lock it. Locking works like logging out; the login screen has your username filled in and, if fingerprint login is on, asks for your fingerprint straight away. Unsaved input is lost.
 
 ### Backup and restore
 
