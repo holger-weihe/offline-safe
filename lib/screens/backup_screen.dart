@@ -270,123 +270,136 @@ class _BackupScreenState extends State<BackupScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(title: const Text('Backup and Restore')),
-      body: Stack(
-        children: [
-          ListView(
-            padding: const EdgeInsets.all(16),
-            children: [
-              _section(
-                icon: Icons.backup,
-                title: 'Create backup',
-                children: [
-                  Text(
-                    'Saves your vaults and entries, your Safeguard vaults with their Setup '
-                    'and client certificates, and your avatar in one file, encrypted with '
-                    'a password you choose (AES-256). The offline copies of Safeguard vaults '
-                    'are not included.',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 16),
-                  _passwordField(
-                    controller: _backupPassword,
-                    label: 'Backup password',
-                    visible: _showBackupPassword,
-                    onToggle: () => setState(() => _showBackupPassword = !_showBackupPassword),
-                    onChanged: (_) => setState(() => _backupError = null),
-                  ),
-                  if (_backupPassword.text.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    PasswordStrengthBar(password: _backupPassword.text),
-                  ],
-                  const SizedBox(height: 12),
-                  _passwordField(
-                    controller: _backupConfirm,
-                    label: 'Repeat the password',
-                    visible: _showBackupPassword,
-                    onToggle: () => setState(() => _showBackupPassword = !_showBackupPassword),
-                    onChanged: (_) => setState(() => _backupError = null),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'At least $minBackupPasswordLength characters. There is no way to restore '
-                    'a backup without its password.',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                  if (_backupError != null) ...[
-                    const SizedBox(height: 12),
-                    StatusBox.text(kind: StatusKind.error, icon: Icons.error_outline, text: _backupError!),
-                  ],
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: _busy ? null : _createBackup,
-                    icon: const Icon(Icons.save_alt),
-                    label: const Text('Create backup'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              _section(
-                icon: Icons.settings_backup_restore,
-                title: 'Restore backup',
-                children: [
-                  Text(
-                    'Replaces all your vaults, entries, Safeguard Setups, client certificates '
-                    'and your avatar with those in a backup file.',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                  const SizedBox(height: 16),
-                  OutlinedButton.icon(
-                    onPressed: _busy ? null : _chooseFile,
-                    icon: const Icon(Icons.folder_open),
-                    label: Text(_restoreFileName ?? 'Choose backup file'),
-                  ),
-                  if (_restoreBytes != null) ...[
+    // Leaving the screen while a backup or restore runs would interrupt it:
+    // Back is blocked and the back arrow greyed out until it has finished.
+    return PopScope(
+      canPop: !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _snack('Please wait until this has finished.');
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('Backup and Restore'),
+          leading: _busy
+              ? const IconButton(icon: BackButtonIcon(), tooltip: 'Back', onPressed: null)
+              : null,
+        ),
+        body: Stack(
+          children: [
+            ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                _section(
+                  icon: Icons.backup,
+                  title: 'Create backup',
+                  children: [
+                    Text(
+                      'Saves your vaults and entries, your Safeguard vaults with their Setup '
+                      'and client certificates, and your avatar in one file, encrypted with '
+                      'a password you choose (AES-256). The offline copies of Safeguard vaults '
+                      'are not included.',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: 16),
+                    _passwordField(
+                      controller: _backupPassword,
+                      label: 'Backup password',
+                      visible: _showBackupPassword,
+                      onToggle: () => setState(() => _showBackupPassword = !_showBackupPassword),
+                      onChanged: (_) => setState(() => _backupError = null),
+                    ),
+                    if (_backupPassword.text.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      PasswordStrengthBar(password: _backupPassword.text),
+                    ],
                     const SizedBox(height: 12),
                     _passwordField(
-                      controller: _restorePassword,
-                      label: 'Backup password',
-                      visible: _showRestorePassword,
-                      onToggle: () => setState(() => _showRestorePassword = !_showRestorePassword),
-                      onChanged: (_) => setState(() => _restoreError = null),
+                      controller: _backupConfirm,
+                      label: 'Repeat the password',
+                      visible: _showBackupPassword,
+                      onToggle: () => setState(() => _showBackupPassword = !_showBackupPassword),
+                      onChanged: (_) => setState(() => _backupError = null),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'At least $minBackupPasswordLength characters. There is no way to restore '
+                      'a backup without its password.',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    if (_backupError != null) ...[
+                      const SizedBox(height: 12),
+                      StatusBox.text(kind: StatusKind.error, icon: Icons.error_outline, text: _backupError!),
+                    ],
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: _busy ? null : _createBackup,
+                      icon: const Icon(Icons.save_alt),
+                      label: const Text('Create backup'),
                     ),
                   ],
-                  if (_restoreError != null) ...[
-                    const SizedBox(height: 12),
-                    StatusBox.text(kind: StatusKind.error, icon: Icons.error_outline, text: _restoreError!),
+                ),
+                const SizedBox(height: 16),
+                _section(
+                  icon: Icons.settings_backup_restore,
+                  title: 'Restore backup',
+                  children: [
+                    Text(
+                      'Replaces all your vaults, entries, Safeguard Setups, client certificates '
+                      'and your avatar with those in a backup file.',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: 16),
+                    OutlinedButton.icon(
+                      onPressed: _busy ? null : _chooseFile,
+                      icon: const Icon(Icons.folder_open),
+                      label: Text(_restoreFileName ?? 'Choose backup file'),
+                    ),
+                    if (_restoreBytes != null) ...[
+                      const SizedBox(height: 12),
+                      _passwordField(
+                        controller: _restorePassword,
+                        label: 'Backup password',
+                        visible: _showRestorePassword,
+                        onToggle: () => setState(() => _showRestorePassword = !_showRestorePassword),
+                        onChanged: (_) => setState(() => _restoreError = null),
+                      ),
+                    ],
+                    if (_restoreError != null) ...[
+                      const SizedBox(height: 12),
+                      StatusBox.text(kind: StatusKind.error, icon: Icons.error_outline, text: _restoreError!),
+                    ],
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: _busy || _restoreBytes == null || _restorePassword.text.isEmpty
+                          ? null
+                          : _restore,
+                      icon: const Icon(Icons.restore),
+                      label: const Text('Restore'),
+                    ),
                   ],
-                  const SizedBox(height: 16),
-                  FilledButton.icon(
-                    onPressed: _busy || _restoreBytes == null || _restorePassword.text.isEmpty
-                        ? null
-                        : _restore,
-                    icon: const Icon(Icons.restore),
-                    label: const Text('Restore'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          if (_busy)
-            Positioned.fill(
-              child: ColoredBox(
-                color: theme.colorScheme.scrim.withValues(alpha: 0.4),
-                child: Center(
-                  child: Card(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(mainAxisSize: MainAxisSize.min, children: [
-                        const CircularProgressIndicator(),
-                        const SizedBox(height: 16),
-                        Text(_busyText ?? ''),
-                      ]),
+                ),
+              ],
+            ),
+            if (_busy)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: theme.colorScheme.scrim.withValues(alpha: 0.4),
+                  child: Center(
+                    child: Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(mainAxisSize: MainAxisSize.min, children: [
+                          const CircularProgressIndicator(),
+                          const SizedBox(height: 16),
+                          Text(_busyText ?? ''),
+                        ]),
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
