@@ -5,6 +5,7 @@ import '../services/app_lock.dart';
 import '../services/data_encryption_service.dart';
 import '../services/security_key_service.dart';
 import '../services/user_auth_service.dart';
+import '../utils/recovery_code_formatter.dart';
 
 /// Shows "hold your security key" while [action] waits for a key, with the
 /// key handler's status and a Cancel button.
@@ -171,6 +172,7 @@ class _RecoveryCodeInputDialogState extends State<_RecoveryCodeInputDialog> {
         controller: _controller,
         autofocus: true,
         textCapitalization: TextCapitalization.characters,
+        inputFormatters: [RecoveryCodeFormatter()],
         autocorrect: false,
         enableSuggestions: false,
         keyboardType: TextInputType.visiblePassword,

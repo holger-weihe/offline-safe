@@ -65,7 +65,7 @@ On Android you can log in with a FIDO2 security key instead of your password, an
 - **Adding a key**: give it a name, enter the key's own PIN, and hold the key to the phone once. The same key can't be added twice. The PIN goes to the key only and is never stored.
 - **How it works**: the key computes a secret from a value the app sends; that secret unlocks the key that encrypts your data. Your data can only be opened with a registered key and its PIN, the recovery code, your password (while password login is on) or your fingerprint (if it is on).
 - **Recovery code**: a 25-character code for when your keys are lost. It is shown only once; write it down and keep it safe. Creating a new code makes the old one stop working.
-- **Password login off**: possible once you have two keys, or one key and the recovery code. The app then deletes your password, so it no longer works anywhere, and the login screen offers **Use Security Key** and **Use recovery code** instead. Keys and the recovery code can't be removed if fewer than these would remain. Deleting the user is confirmed with a key or the code.
+- **Password login off**: possible once you have two keys, or one key and the recovery code. The app then deletes your password, so it no longer works anywhere, and the login screen offers **Use Security Key** and **Use Recovery Code** instead. Keys and the recovery code can't be removed if fewer than these would remain. Deleting the user is confirmed with a key or the code.
 - **Password login on again**: confirm with a key or the recovery code, then set a new password.
 - Security keys and the recovery code belong to the user on this device; they are not part of a backup.
 

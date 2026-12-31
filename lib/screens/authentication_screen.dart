@@ -249,7 +249,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
   }
 
   Future<void> _handleRecoveryCodeLogin() async {
-    final username = _usernameFor('Use recovery code');
+    final username = _usernameFor('Use Recovery Code');
     if (username == null) return;
     final code = await askRecoveryCode(context);
     if (code == null || !mounted) return;
@@ -517,7 +517,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                 Center(
                   child: TextButton(
                     onPressed: _isLoading ? null : _handleRecoveryCodeLogin,
-                    child: const Text('Use recovery code'),
+                    child: const Text('Use Recovery Code'),
                   ),
                 ),
                 const SizedBox(height: 8),
