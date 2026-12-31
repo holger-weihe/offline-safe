@@ -26,6 +26,9 @@ class FakeUserDatabase extends DatabaseService {
 
   @override
   Future<void> deleteUser(String username) async => users.remove(username);
+
+  @override
+  Future<List<User>> getAllUsers() async => users.values.toList();
 }
 
 /// A hash exactly as earlier versions wrote it.
@@ -211,6 +214,27 @@ void main() {
       expect(challenge!.credentialIds, ['a', 'b']);
       expect(challenge.salt, await DataEncryptionService().securityKeySalt('alice'));
       expect(await service.securityKeyChallenge('bob'), isNull);
+    });
+
+    test('only users with passkeys are offered for a login without a username', () async {
+      await aliceReady();
+      final service = newService();
+      await service.register(username: 'bob', password: password);
+      expect(await service.passkeyUsers(), isEmpty, reason: 'alice has keys but no passkey');
+
+      await service.login(username: 'alice', password: password);
+      final enc = DataEncryptionService(pbkdf2Iterations: 1000);
+      final handle = await enc.passkeyUserHandle('alice');
+      await enc.addSecurityKey('alice',
+          name: 'P', credentialId: 'p', secret: List<int>.generate(32, (i) => 200 - i), passkey: true);
+      DataEncryptionService.lockAll();
+
+      final users = await service.passkeyUsers();
+      expect(users, hasLength(1));
+      expect(users.single.username, 'alice');
+      expect(users.single.userHandle, handle);
+      expect(users.single.credentialIds, ['p']);
+      expect(users.single.salt, await enc.securityKeySalt('alice'));
     });
 
     test('a registered key logs in and unlocks the data key', () async {

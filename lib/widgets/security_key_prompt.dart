@@ -104,6 +104,7 @@ class _PinDialogState extends State<_PinDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Security key PIN'),
+      scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,

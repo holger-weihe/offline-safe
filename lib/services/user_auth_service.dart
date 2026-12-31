@@ -327,6 +327,24 @@ class UserAuthService {
     );
   }
 
+  /// The local users with passkeys on security keys, for a login without a
+  /// username: each one's user handle, salt and passkey credential ids.
+  Future<List<({String username, String userHandle, String salt, List<String> credentialIds})>>
+      passkeyUsers() async {
+    final result = <({String username, String userHandle, String salt, List<String> credentialIds})>[];
+    for (final user in await _databaseService.getAllUsers()) {
+      final lookup = await _encryptionService.passkeyLookup(user.username);
+      if (lookup == null) continue;
+      result.add((
+        username: user.username,
+        userHandle: lookup.userHandle,
+        salt: lookup.salt,
+        credentialIds: lookup.credentialIds,
+      ));
+    }
+    return result;
+  }
+
   /// Log in with the secret a registered security key returned.
   Future<AuthResult> loginWithSecurityKey(
     String username, {

@@ -145,6 +145,57 @@ void main() {
     });
   });
 
+  group('passkeys', () {
+    test('the user handle is created once and differs between users', () async {
+      final s = newService();
+      final handle = await s.passkeyUserHandle('alice');
+      expect(base64Url.decode(base64Url.normalize(handle)), hasLength(16));
+      expect(await s.passkeyUserHandle('alice'), handle);
+      expect(await s.passkeyUserHandle('bob'), isNot(handle));
+    });
+
+    test('a key added as a passkey is marked and kept so', () async {
+      final s = newService();
+      await s.unlockWithPassword('alice', 'pw');
+      await s.securityKeySalt('alice');
+      await s.addSecurityKey('alice',
+          name: 'Yubi', credentialId: 'cred-P', secret: randomSecret(), passkey: true);
+      await aliceWithKey(s, cred: 'cred-N');
+      final keys = await s.securityKeys('alice');
+      expect({for (final k in keys) k.credentialId: k.passkey}, {'cred-P': true, 'cred-N': false});
+    });
+
+    test('the lookup names only passkeys, with handle and salt', () async {
+      final s = newService();
+      await aliceWithKey(s, cred: 'cred-N');
+      final handle = await s.passkeyUserHandle('alice');
+      expect(await s.passkeyLookup('alice'), isNull, reason: 'no passkey yet');
+
+      await s.addSecurityKey('alice',
+          name: 'Yubi', credentialId: 'cred-P', secret: randomSecret(), passkey: true);
+      final lookup = await s.passkeyLookup('alice');
+      expect(lookup, isNotNull);
+      expect(lookup!.userHandle, handle);
+      expect(lookup.salt, await s.securityKeySalt('alice'));
+      expect(lookup.credentialIds, ['cred-P']);
+    });
+
+    test('a passkey unlocks like any key, and not after removal', () async {
+      final s = newService();
+      await s.unlockWithPassword('alice', 'pw');
+      await s.securityKeySalt('alice');
+      final secret = randomSecret();
+      final entry = await s.addSecurityKey('alice',
+          name: 'Yubi', credentialId: 'cred-P', secret: secret, passkey: true);
+      DataEncryptionService.lockAll();
+      await s.unlockWithSecurityKey('alice', credentialId: 'cred-P', secret: secret);
+      expect(s.isUnlocked('alice'), isTrue);
+
+      await s.removeSecurityKey('alice', entry.id);
+      expect(await s.passkeyLookup('alice'), isNull);
+    });
+  });
+
   group('recovery code', () {
     test('looks like XXXXX-XXXXX-XXXXX-XXXXX-XXXXX without confusable characters', () {
       for (var i = 0; i < 50; i++) {
@@ -291,6 +342,10 @@ void main() {
         SecurityKeyException.alreadyRegistered,
         SecurityKeyException.notSupported,
         SecurityKeyException.denied,
+        SecurityKeyException.storeFull,
+        SecurityKeyException.passkeyNotSupported,
+        SecurityKeyException.noPasskey,
+        SecurityKeyException.deleteNotSupported,
       ];
       final fallback = SecurityKeyException('SOMETHING_ELSE').userMessage;
       final messages = codes.map((c) => SecurityKeyException(c).userMessage).toSet();

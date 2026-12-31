@@ -206,9 +206,11 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
     return username;
   }
 
+  /// With a username: any of that user's keys. Without one: a passkey on
+  /// the key says whose it is.
   Future<void> _handleSecurityKeyLogin() async {
-    final username = _usernameFor('Use Security Key');
-    if (username == null) return;
+    final username = _usernameController.text.trim();
+    if (username.isEmpty) return _handlePasskeyLogin();
     setState(() {
       _isLoading = true;
       _errorMessage = null;
@@ -240,6 +242,73 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
       ));
     } on SecurityKeyException catch (e) {
       appLog('[LOGIN] Security key: $e');
+      setState(() => _errorMessage = e.userMessage);
+    } catch (e) {
+      setState(() => _errorMessage = 'Login error: ${e.toString()}');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handlePasskeyLogin() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      final users = await _userAuthService.passkeyUsers();
+      if (!mounted) return;
+      if (users.isEmpty) {
+        setState(() => _errorMessage = 'Enter your username, then tap "Use Security Key".');
+        return;
+      }
+      final pin = await askSecurityKeyPin(context);
+      if (pin == null || !mounted) return;
+      final matches = await runWithSecurityKey(
+        context,
+        title: 'Log in with security key',
+        action: (onStatus) => SecurityKeyService.discover(
+          users: [
+            for (final u in users)
+              PasskeyLookup(userHandle: u.userHandle, salt: u.salt, credentialIds: u.credentialIds),
+          ],
+          pin: pin,
+          onStatus: onStatus,
+        ),
+      );
+      if (matches == null || matches.isEmpty || !mounted) return;
+
+      final names = {for (final u in users) u.userHandle: u.username};
+      var match = matches.first;
+      if (matches.length > 1) {
+        // Several users of this phone have a passkey on this key.
+        final chosen = await showDialog<PasskeyMatch>(
+          context: context,
+          builder: (dialogContext) => SimpleDialog(
+            title: const Text('Log in as'),
+            children: [
+              for (final m in matches)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialogContext, m),
+                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+                  child: Text(names[m.userHandle] ?? m.userHandle),
+                ),
+            ],
+          ),
+        );
+        if (chosen == null || !mounted) return;
+        match = chosen;
+      }
+      final username = names[match.userHandle];
+      if (username == null) return;
+      _usernameController.text = username;
+      _finishLogin(await _userAuthService.loginWithSecurityKey(
+        username,
+        credentialId: match.credentialId,
+        secret: match.secret,
+      ));
+    } on SecurityKeyException catch (e) {
+      appLog('[LOGIN] Passkey: $e');
       setState(() => _errorMessage = e.userMessage);
     } catch (e) {
       setState(() => _errorMessage = 'Login error: ${e.toString()}');

@@ -85,13 +85,14 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
   // ---------------------------------------------------------------------------
 
   Future<void> _addKey() => _guard(() async {
-        final input = await showDialog<({String name, String pin})>(
+        final input = await showDialog<({String name, String pin, bool passkey})>(
           context: context,
           builder: (_) => _AddKeyDialog(defaultName: 'Security key ${_keys.length + 1}'),
         );
         if (input == null || !mounted) return;
 
         final salt = await _encryption.securityKeySalt(_user);
+        final handle = input.passkey ? await _encryption.passkeyUserHandle(_user) : null;
         if (!mounted) return;
         final registration = await runWithSecurityKey(
           context,
@@ -100,6 +101,7 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
             salt: salt,
             pin: input.pin,
             excludeCredentialIds: _keys.map((k) => k.credentialId).toList(),
+            passkey: handle == null ? null : (userHandle: handle, userName: _user),
             onStatus: onStatus,
           ),
         );
@@ -110,21 +112,88 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
           name: input.name,
           credentialId: registration.credentialId,
           secret: registration.secret,
+          passkey: input.passkey,
         );
-        _snack('Security key "${input.name}" added.');
+        _snack(input.passkey
+            ? 'Security key "${input.name}" added as a passkey.'
+            : 'Security key "${input.name}" added.');
       });
 
   Future<void> _removeKey(SecurityKeyEntry key) async {
-    final ok = await _confirm(
-      title: 'Remove security key?',
-      message: '"${key.name}" will no longer unlock the app. '
-          'The credential stays on the key itself and does no harm there.',
-      action: 'Remove',
+    if (!key.passkey) {
+      final ok = await _confirm(
+        title: 'Remove security key?',
+        message: '"${key.name}" will no longer unlock the app. '
+            'The credential stays on the key itself and does no harm there.',
+        action: 'Remove',
+      );
+      if (!ok) return;
+      await _guard(() async {
+        await _encryption.removeSecurityKey(_user, key.id);
+        _snack('Security key "${key.name}" removed.');
+      });
+      return;
+    }
+
+    final choice = await showDialog<_RemovePasskey>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Remove security key?'),
+        content: Text(
+          '"${key.name}" will no longer unlock the app. Its passkey takes up a slot on the key; '
+          'delete it there too if you have the key at hand.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, _RemovePasskey.appOnly),
+            child: const Text('Remove only here'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, _RemovePasskey.fromKeyToo),
+            child: const Text('Also delete from key'),
+          ),
+        ],
+      ),
     );
-    if (!ok) return;
+    if (choice == null || !mounted) return;
+
+    String? pin;
+    if (choice == _RemovePasskey.fromKeyToo) {
+      pin = await askSecurityKeyPin(context);
+      if (pin == null || !mounted) return;
+    }
     await _guard(() async {
+      // Removed here first: refused if password login is off and too few
+      // ways in would remain, and then the key is left alone too.
       await _encryption.removeSecurityKey(_user, key.id);
-      _snack('Security key "${key.name}" removed.');
+      if (pin == null) {
+        _snack('Security key "${key.name}" removed. Its passkey is still on the key.');
+        return;
+      }
+      if (!mounted) return;
+      try {
+        final deleted = await runWithSecurityKey(
+          context,
+          title: 'Delete passkey from key',
+          action: (onStatus) => SecurityKeyService.deletePasskey(
+            credentialId: key.credentialId,
+            pin: pin!,
+            onStatus: onStatus,
+          ),
+        );
+        if (deleted == null) {
+          _snack('Security key "${key.name}" removed. Its passkey is still on the key.');
+        } else if (deleted) {
+          _snack('Security key "${key.name}" removed and its passkey deleted from the key.');
+        } else {
+          _snack('Security key "${key.name}" removed. That key did not hold its passkey.');
+        }
+      } on SecurityKeyException catch (e) {
+        appLog('[SECURITY_KEYS] Delete passkey: $e');
+        _snack('Security key "${key.name}" removed, but its passkey is still on the key: '
+            '${e.userMessage}');
+      }
     });
   }
 
@@ -243,7 +312,8 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
                   Text(
                     'Log in with a FIDO2 security key (for example a YubiKey) instead of '
                     'your password. The key needs a PIN and support for the hmac-secret '
-                    'extension; hold it to the back of the phone or plug it in.',
+                    'extension; hold it to the back of the phone or plug it in. Saved as a passkey, a key '
+                    'also logs you in without typing your username.',
                     style: theme.textTheme.bodyMedium,
                   ),
                   const SizedBox(height: 16),
@@ -259,9 +329,9 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
                           ),
                         for (final key in _keys)
                           ListTile(
-                            leading: const Icon(Icons.key),
+                            leading: Icon(key.passkey ? Icons.badge_outlined : Icons.key),
                             title: Text(key.name),
-                            subtitle: Text('Added ${_date(key.added)}'),
+                            subtitle: Text('${key.passkey ? 'Passkey · ' : ''}Added ${_date(key.added)}'),
                             trailing: IconButton(
                               icon: Icon(Icons.delete_outline, color: theme.colorScheme.error),
                               tooltip: 'Remove ${key.name}',
@@ -342,6 +412,8 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
   }
 }
 
+enum _RemovePasskey { appOnly, fromKeyToo }
+
 class _AddKeyDialog extends StatefulWidget {
   final String defaultName;
   const _AddKeyDialog({required this.defaultName});
@@ -353,6 +425,7 @@ class _AddKeyDialog extends StatefulWidget {
 class _AddKeyDialogState extends State<_AddKeyDialog> {
   late final _name = TextEditingController(text: widget.defaultName);
   final _pin = TextEditingController();
+  bool _passkey = true;
 
   @override
   void dispose() {
@@ -367,6 +440,7 @@ class _AddKeyDialogState extends State<_AddKeyDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Add security key'),
+      scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -389,13 +463,23 @@ class _AddKeyDialogState extends State<_AddKeyDialog> {
             ),
             onChanged: (_) => setState(() {}),
           ),
+          const SizedBox(height: 4),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _passkey,
+            onChanged: (v) => setState(() => _passkey = v),
+            title: const Text('Save as passkey'),
+            subtitle: const Text(
+              'Log in without typing your username. Uses one of the key\'s passkey slots.',
+            ),
+          ),
         ],
       ),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
         FilledButton(
           onPressed: _valid
-              ? () => Navigator.pop(context, (name: _name.text.trim(), pin: _pin.text))
+              ? () => Navigator.pop(context, (name: _name.text.trim(), pin: _pin.text, passkey: _passkey))
               : null,
           child: const Text('Continue'),
         ),
@@ -499,6 +583,7 @@ class _NewPasswordDialogState extends State<_NewPasswordDialog> {
     final ok = validation.isValid && _confirm.text == _password.text;
     return AlertDialog(
       title: const Text('Turn password login on'),
+      scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

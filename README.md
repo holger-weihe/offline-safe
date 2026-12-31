@@ -18,7 +18,7 @@ Key features:
 - Password vault and user management screens
 - Local encrypted storage using `flutter_secure_storage` and `sqflite`
 - Biometric login support via `local_auth`
-- Login with FIDO2 security keys (NFC or USB) and a recovery code, with password login optional (Android)
+- Login with FIDO2 security keys (NFC or USB), also as passkeys without typing a username, and a recovery code, with password login optional (Android)
 - Client certificate login and server certificate pinning
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
 - Search across all vaults, swipe actions and pull to refresh
@@ -63,6 +63,7 @@ On Android you can log in with a FIDO2 security key instead of your password, an
 
 - **Which keys work**: any FIDO2 key that supports the `hmac-secret` extension and has a PIN, for example a YubiKey 5 or keys from other vendors. Hold the key to the back of the phone (NFC) or plug it in (USB). If the key moves away too early, the app asks you to hold it again and carries on.
 - **Adding a key**: give it a name, enter the key's own PIN, and hold the key to the phone once. The same key can't be added twice. The PIN goes to the key only and is never stored.
+- **Passkeys**: with **Save as passkey** (on by default) the key also stores a passkey for your user. Then you can leave the username empty, tap **Use Security Key**, enter the key's PIN and hold the key to the phone: the passkey tells the app who you are. If several users of the phone have a passkey on the same key, the app asks which one to log in. A passkey uses one of the key's limited slots; keys that can't store passkeys, or have no free slot, can be added with the switch off. When you remove a key, **Also delete from key** frees its slot (the key needs to support deleting passkeys; otherwise use the vendor's tool).
 - **How it works**: the key computes a secret from a value the app sends; that secret unlocks the key that encrypts your data. Your data can only be opened with a registered key and its PIN, the recovery code, your password (while password login is on) or your fingerprint (if it is on).
 - **Recovery code**: a 25-character code for when your keys are lost. It is shown only once; write it down and keep it safe. Creating a new code makes the old one stop working.
 - **Password login off**: possible once you have two keys, or one key and the recovery code. The app then deletes your password, so it no longer works anywhere, and the login screen offers **Use Security Key** and **Use Recovery Code** instead. Keys and the recovery code can't be removed if fewer than these would remain. Deleting the user is confirmed with a key or the code.

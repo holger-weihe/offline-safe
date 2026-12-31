@@ -14,11 +14,18 @@ import com.yubico.yubikit.core.YubiKeyDevice
 import com.yubico.yubikit.core.fido.CtapException
 import com.yubico.yubikit.core.fido.FidoConnection
 import com.yubico.yubikit.core.smartcard.SmartCardConnection
+import com.yubico.yubikit.fido.client.ClientError
+import com.yubico.yubikit.fido.client.MultipleAssertionsAvailable
 import com.yubico.yubikit.fido.client.PinRequiredClientError
 import com.yubico.yubikit.fido.client.WebAuthnClient
 import com.yubico.yubikit.fido.client.clientdata.ClientDataProvider
 import com.yubico.yubikit.fido.client.extensions.HmacSecretExtension
+import com.yubico.yubikit.fido.ctap.ClientPin
+import com.yubico.yubikit.fido.ctap.CredentialManagement
 import com.yubico.yubikit.fido.ctap.Ctap2Session
+import com.yubico.yubikit.fido.ctap.PinUvAuthProtocolV1
+import com.yubico.yubikit.fido.ctap.PinUvAuthProtocolV2
+import com.yubico.yubikit.fido.webauthn.AuthenticatorAssertionResponse
 import com.yubico.yubikit.fido.webauthn.AuthenticatorSelectionCriteria
 import com.yubico.yubikit.fido.webauthn.Extensions
 import com.yubico.yubikit.fido.webauthn.PublicKeyCredentialCreationOptions
@@ -41,10 +48,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Methods (each waits up to 60 s for a key to be tapped or plugged in):
  * - info: CTAP2 getInfo (versions, extensions, options)
- * - register(pin, salt?): makes a non-discoverable credential with hmac-secret
- * and, with a salt, returns its secret too
+ * - register(pin, salt?, passkey?, userHandle?, userName?): makes a credential
+ * with hmac-secret (a passkey stored on the key when passkey is true, else a
+ * non-discoverable one) and, with a salt, returns its secret too
  * - secret(credentialIds, salt, pin): the hmac-secret output for the salt from
  * whichever listed credential is on the presented key
+ * - discover(users, pin): finds which of the given users have a passkey on
+ * the presented key and returns each one's secret for that user's salt
+ * - deletePasskey(credentialId, pin): deletes a passkey from the key
  * - cancel: stops waiting
  *
  * The PIN is passed through to the key and never stored.
@@ -79,7 +90,16 @@ class FidoChannelHandler(private val activity: Activity) {
                     val pin = call.argument<String>("pin")
                     val salt = call.argument<String>("salt")
                     val exclude = call.argument<List<String>>("excludeCredentialIds") ?: emptyList()
-                    waitForKey(result) { device -> register(device, pin, salt, exclude) }
+                    val passkey = call.argument<Boolean>("passkey") == true
+                    val userHandle = call.argument<String>("userHandle")
+                    val userName = call.argument<String>("userName")
+                    if (passkey && (userHandle == null || userName == null)) {
+                        result.error("BAD_ARGS", "userHandle and userName are required for a passkey", null)
+                    } else {
+                        waitForKey(result) { device ->
+                            register(device, pin, salt, exclude, if (passkey) userHandle!! to userName!! else null)
+                        }
+                    }
                 }
                 "secret" -> {
                     val credentialIds = call.argument<List<String>>("credentialIds")
@@ -89,6 +109,31 @@ class FidoChannelHandler(private val activity: Activity) {
                         result.error("BAD_ARGS", "credentialIds and salt are required", null)
                     } else {
                         waitForKey(result) { device -> secret(device, credentialIds, salt, pin) }
+                    }
+                }
+                "discover" -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val users = (call.argument<List<Map<String, Any?>>>("users") ?: emptyList()).map {
+                        LocalUser(
+                            it["userHandle"] as String,
+                            it["salt"] as String,
+                            it["credentialIds"] as List<String>,
+                        )
+                    }
+                    val pin = call.argument<String>("pin")
+                    if (users.isEmpty()) {
+                        result.error("BAD_ARGS", "users are required", null)
+                    } else {
+                        waitForKey(result) { device -> discover(device, users, pin) }
+                    }
+                }
+                "deletePasskey" -> {
+                    val credentialId = call.argument<String>("credentialId")
+                    val pin = call.argument<String>("pin")
+                    if (credentialId == null || pin == null) {
+                        result.error("BAD_ARGS", "credentialId and pin are required", null)
+                    } else {
+                        waitForKey(result) { device -> deletePasskey(device, credentialId, pin) }
                     }
                 }
                 "cancel" -> {
@@ -158,6 +203,13 @@ class FidoChannelHandler(private val activity: Activity) {
     /** Maps a failure to a code that Dart turns into a message. */
     private fun errorFor(e: Exception): Pair<String, String> {
         if (e is PinRequiredClientError) return "PIN_REQUIRED" to "The key needs its PIN"
+        if (e is PasskeyUnsupported) return "PASSKEY_NOT_SUPPORTED" to (e.message ?: "")
+        if (e is DeleteUnsupported) return "DELETE_NOT_SUPPORTED" to (e.message ?: "")
+        if (e is ClientError && e.errorCode == ClientError.Code.CONFIGURATION_UNSUPPORTED &&
+            e.message?.contains("Resident key", true) == true
+        ) {
+            return "PASSKEY_NOT_SUPPORTED" to (e.message ?: "")
+        }
         val ctap = causes(e).filterIsInstance<CtapException>().firstOrNull()
         val code = when (ctap?.ctapError) {
             CtapException.ERR_PIN_INVALID -> "WRONG_PIN"
@@ -169,12 +221,24 @@ class FidoChannelHandler(private val activity: Activity) {
             CtapException.ERR_CREDENTIAL_EXCLUDED -> "ALREADY_REGISTERED"
             CtapException.ERR_UNSUPPORTED_EXTENSION -> "NOT_SUPPORTED"
             CtapException.ERR_OPERATION_DENIED -> "DENIED"
-            else -> if (e is HmacSecretMissing) "NOT_SUPPORTED" else "FAILED"
+            CtapException.ERR_KEY_STORE_FULL -> "STORE_FULL"
+            CtapException.ERR_UNSUPPORTED_OPTION -> "PASSKEY_NOT_SUPPORTED"
+            else -> when (e) {
+                is HmacSecretMissing -> "NOT_SUPPORTED"
+                is NoPasskey -> "NO_PASSKEY"
+                else -> "FAILED"
+            }
         }
         return code to "${e.javaClass.simpleName}: ${e.message}"
     }
 
     private class HmacSecretMissing(message: String) : Exception(message)
+    private class PasskeyUnsupported(message: String) : Exception(message)
+    private class NoPasskey(message: String) : Exception(message)
+    private class DeleteUnsupported(message: String) : Exception(message)
+
+    /** A local user whose passkeys [discover] looks for. */
+    private class LocalUser(val userHandle: String, val salt: String, val credentialIds: List<String>)
 
     private fun finish(reply: Map<String, Any?>?, code: String?, message: String?) {
         val request = pending ?: return
@@ -188,12 +252,16 @@ class FidoChannelHandler(private val activity: Activity) {
         if (code == null) request.result.success(reply) else request.result.error(code, message, null)
     }
 
-    private fun info(device: YubiKeyDevice): Map<String, Any?> {
-        val info = if (device.supportsConnection(FidoConnection::class.java)) {
-            device.openConnection(FidoConnection::class.java).use { Ctap2Session(it).cachedInfo }
+    /** Runs [block] with a CTAP2 session over USB (FIDO) or NFC (smart card). */
+    private fun <T> withSession(device: YubiKeyDevice, block: (Ctap2Session) -> T): T =
+        if (device.supportsConnection(FidoConnection::class.java)) {
+            device.openConnection(FidoConnection::class.java).use { block(Ctap2Session(it)) }
         } else {
-            device.openConnection(SmartCardConnection::class.java).use { Ctap2Session(it).cachedInfo }
+            device.openConnection(SmartCardConnection::class.java).use { block(Ctap2Session(it)) }
         }
+
+    private fun info(device: YubiKeyDevice): Map<String, Any?> {
+        val info = withSession(device) { it.cachedInfo }
         return mapOf(
             "transport" to device.transport.name,
             "versions" to info.versions,
@@ -202,6 +270,7 @@ class FidoChannelHandler(private val activity: Activity) {
             "aaguid" to info.aaguid.joinToString("") { "%02x".format(it) },
             "firmware" to info.firmwareVersion,
             "minPinLength" to info.minPinLength,
+            "remainingPasskeys" to info.remainingDiscoverableCredentials,
         )
     }
 
@@ -209,16 +278,23 @@ class FidoChannelHandler(private val activity: Activity) {
         WebAuthnClient.create(device, listOf(HmacSecretExtension(true)))
 
     /**
-     * Makes a non-discoverable credential with hmac-secret. With [salt], it
+     * Makes a credential with hmac-secret: with [passkey] (user handle and
+     * name) a passkey stored on the key, else a non-discoverable one. With [salt], it
      * then reads the secret for it in the same contact, so adding a key
      * needs only one tap (over USB the key may ask to be touched twice).
      */
     private fun register(
         device: YubiKeyDevice, pin: String?, salt: String?, exclude: List<String>,
+        passkey: Pair<String, String>?,
     ): Map<String, Any?> {
+        val user = if (passkey != null) {
+            PublicKeyCredentialUserEntity(passkey.second, unb64(passkey.first), passkey.second)
+        } else {
+            PublicKeyCredentialUserEntity("offline-safe", bytes(16), RP_NAME)
+        }
         val options = PublicKeyCredentialCreationOptions(
             PublicKeyCredentialRpEntity(RP_NAME, RP_ID),
-            PublicKeyCredentialUserEntity("offline-safe", bytes(16), RP_NAME),
+            user,
             bytes(32),
             listOf(
                 PublicKeyCredentialParameters("public-key", -7), // ES256
@@ -227,7 +303,7 @@ class FidoChannelHandler(private val activity: Activity) {
             WAIT_MS,
             // A key that already holds one of these refuses: no key twice.
             exclude.map { PublicKeyCredentialDescriptor("public-key", unb64(it)) },
-            AuthenticatorSelectionCriteria(null, "discouraged", "required"),
+            AuthenticatorSelectionCriteria(null, if (passkey != null) "required" else "discouraged", "required"),
             "none",
             Extensions.fromMap(mapOf("hmacCreateSecret" to true)),
         )
@@ -245,6 +321,7 @@ class FidoChannelHandler(private val activity: Activity) {
             "transport" to device.transport.name,
             "credentialId" to credentialId,
             "hmacCreateSecret" to true,
+            "passkey" to (passkey != null),
         )
         if (salt != null) {
             reply["secret"] = secret(device, listOf(credentialId), salt, pin)["secret"]
@@ -281,6 +358,63 @@ class FidoChannelHandler(private val activity: Activity) {
             )
         }
     }
+
+    /**
+     * Asks the key for its passkeys for this app (no username needed), keeps
+     * those of [users], and reads each one's secret for that user's salt, all
+     * in the same contact.
+     */
+    private fun discover(device: YubiKeyDevice, users: List<LocalUser>, pin: String?): Map<String, Any?> {
+        val options = PublicKeyCredentialRequestOptions(
+            bytes(32), WAIT_MS, RP_ID, emptyList(), "required", null,
+        )
+        val handles: List<String> = client(device).use { client ->
+            try {
+                val credential = client.getAssertion(clientData(), options, RP_ID, pin?.toCharArray(), null)
+                val handle = (credential.response as? AuthenticatorAssertionResponse)?.userHandle
+                listOfNotNull(handle?.let { b64(it) })
+            } catch (multiple: MultipleAssertionsAvailable) {
+                multiple.users.map { b64(it.id) }
+            }
+        }
+        val matches = users.filter { it.userHandle in handles }
+        if (matches.isEmpty()) throw NoPasskey("No passkey of a user of this app on the key")
+        val found = matches.map { user ->
+            val reply = secret(device, user.credentialIds, user.salt, pin)
+            mapOf(
+                "userHandle" to user.userHandle,
+                "credentialId" to reply["credentialId"],
+                "secret" to reply["secret"],
+            )
+        }
+        return mapOf("transport" to device.transport.name, "matches" to found)
+    }
+
+    /**
+     * Deletes a passkey from the key (CTAP 2.1 credential management, PIN
+     * needed). Returns deleted = false if it was not on the key.
+     */
+    private fun deletePasskey(device: YubiKeyDevice, credentialId: String, pin: String): Map<String, Any?> =
+        withSession(device) { session ->
+            val info = session.cachedInfo
+            if (!CredentialManagement.isSupported(info)) {
+                throw DeleteUnsupported("The key cannot delete passkeys (no credential management)")
+            }
+            val protocol = if (info.pinUvAuthProtocols.contains(2)) PinUvAuthProtocolV2() else PinUvAuthProtocolV1()
+            val clientPin = ClientPin(session, protocol)
+            val token = clientPin.getPinToken(pin.toCharArray(), ClientPin.PIN_PERMISSION_CM, null)
+            val management = CredentialManagement(session, protocol, token)
+            val deleted = try {
+                management.deleteCredential(
+                    PublicKeyCredentialDescriptor("public-key", unb64(credentialId)).toMap(SerializationType.CBOR),
+                )
+                true
+            } catch (e: CtapException) {
+                if (e.ctapError != CtapException.ERR_NO_CREDENTIALS) throw e
+                false
+            }
+            mapOf("transport" to device.transport.name, "deleted" to deleted)
+        }
 
     private fun clientData(): ClientDataProvider =
         ClientDataProvider.fromHash(MessageDigest.getInstance("SHA-256").digest(bytes(32)))

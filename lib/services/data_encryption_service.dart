@@ -231,6 +231,35 @@ class DataEncryptionService {
     return created;
   }
 
+  /// The user handle stored with this user's passkeys (base64url, 16 random
+  /// bytes). It is created on first use and kept; a passkey on a key names
+  /// its user by it, so a login needs no username.
+  Future<String> passkeyUserHandle(String username) async {
+    final record = await _readSecurityKeys(username);
+    final handle = record['uid'] as String?;
+    if (handle != null) return handle;
+    final created = base64Url.encode(encrypt.IV.fromSecureRandom(16).bytes).replaceAll('=', '');
+    record['uid'] = created;
+    await _writeSecurityKeys(username, record);
+    return created;
+  }
+
+  /// What a login without a username needs to find this user's passkeys:
+  /// the user handle, the salt and the passkeys' credential ids. Null if the
+  /// user has no passkeys.
+  Future<({String userHandle, String salt, List<String> credentialIds})?> passkeyLookup(
+      String username) async {
+    final record = await _readSecurityKeys(username);
+    final handle = record['uid'] as String?;
+    final salt = record['salt'] as String?;
+    final ids = [
+      for (final k in (record['keys'] as List? ?? const []))
+        if ((k as Map)['rk'] == true) k['cred'] as String,
+    ];
+    if (handle == null || salt == null || ids.isEmpty) return null;
+    return (userHandle: handle, salt: salt, credentialIds: ids);
+  }
+
   /// The user's registered security keys, oldest first.
   Future<List<SecurityKeyEntry>> securityKeys(String username) async {
     final record = await _readSecurityKeys(username);
@@ -247,6 +276,7 @@ class DataEncryptionService {
     required String name,
     required String credentialId,
     required List<int> secret,
+    bool passkey = false,
   }) async {
     final key = _unlockedKeys[username];
     if (key == null) throw EncryptionLockedException();
@@ -267,6 +297,7 @@ class DataEncryptionService {
       name: name.trim().isEmpty ? 'Security key' : name.trim(),
       credentialId: credentialId,
       added: DateTime.now().toUtc(),
+      passkey: passkey,
     );
     keys.add({
       ...entry.toJson(),
@@ -689,11 +720,15 @@ class SecurityKeyEntry {
   final String credentialId;
   final DateTime added;
 
+  /// Stored on the key as a passkey, so it can log in without a username.
+  final bool passkey;
+
   const SecurityKeyEntry({
     required this.id,
     required this.name,
     required this.credentialId,
     required this.added,
+    this.passkey = false,
   });
 
   factory SecurityKeyEntry.fromJson(Map<String, dynamic> json) => SecurityKeyEntry(
@@ -701,6 +736,7 @@ class SecurityKeyEntry {
         name: json['name'] as String,
         credentialId: json['cred'] as String,
         added: DateTime.parse(json['added'] as String),
+        passkey: json['rk'] == true,
       );
 
   Map<String, dynamic> toJson() => {
@@ -708,6 +744,7 @@ class SecurityKeyEntry {
         'name': name,
         'cred': credentialId,
         'added': added.toIso8601String(),
+        if (passkey) 'rk': true,
       };
 }
 
