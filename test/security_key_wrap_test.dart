@@ -353,6 +353,18 @@ void main() {
       expect(messages, isNot(contains(fallback)));
     });
 
+    test('a key that cannot delete passkeys points to a reset, not a tool', () {
+      final message = SecurityKeyException(SecurityKeyException.deleteNotSupported).userMessage;
+      expect(message, contains('resetting'));
+      expect(message, isNot(contains('vendor')));
+    });
+
+    test('a registration can delete its passkey unless the key says otherwise', () {
+      final secret = Uint8List(32);
+      expect(SecurityKeyRegistration('id', secret).canDeletePasskey, isTrue);
+      expect(SecurityKeyRegistration('id', secret, canDeletePasskey: false).canDeletePasskey, isFalse);
+    });
+
     test('details stay out of the user message', () {
       final e = SecurityKeyException('FAILED', 'IOException: internal detail');
       expect(e.userMessage, isNot(contains('IOException')));

@@ -66,6 +66,13 @@ class FidoChannelHandler(private val activity: Activity) {
         private const val RP_ID = "offlinesafe.local"
         private const val RP_NAME = "Offline Safe"
         private const val WAIT_MS = 60_000L
+
+        /**
+         * How long NFC stays on after a request ends. A key held a moment too
+         * long is then swallowed here instead of Android opening an app
+         * chooser for the key's NFC tag.
+         */
+        private const val LINGER_MS = 5_000L
     }
 
     private val manager by lazy { YubiKitManager(activity) }
@@ -74,6 +81,12 @@ class FidoChannelHandler(private val activity: Activity) {
     private val random = SecureRandom()
     private var channel: MethodChannel? = null
     private var pending: Pending? = null
+    private val stopNfc = Runnable {
+        try {
+            manager.stopNfcDiscovery(activity)
+        } catch (_: Exception) {
+        }
+    }
 
     private class Pending(val result: MethodChannel.Result) {
         val done = AtomicBoolean(false)
@@ -157,6 +170,7 @@ class FidoChannelHandler(private val activity: Activity) {
      */
     private fun waitForKey(result: MethodChannel.Result, work: (YubiKeyDevice) -> Map<String, Any?>) {
         finish(null, "CANCELLED", "Replaced by a new request")
+        mainHandler.removeCallbacks(stopNfc)
         val request = Pending(result)
         pending = request
 
@@ -244,10 +258,9 @@ class FidoChannelHandler(private val activity: Activity) {
         val request = pending ?: return
         if (!request.done.compareAndSet(false, true)) return
         pending = null
-        try {
-            manager.stopNfcDiscovery(activity)
-        } catch (_: Exception) {
-        }
+        // Requests that are done ignore keys, so NFC can stay on a little longer.
+        mainHandler.removeCallbacks(stopNfc)
+        mainHandler.postDelayed(stopNfc, LINGER_MS)
         manager.stopUsbDiscovery()
         if (code == null) request.result.success(reply) else request.result.error(code, message, null)
     }
@@ -287,6 +300,9 @@ class FidoChannelHandler(private val activity: Activity) {
         device: YubiKeyDevice, pin: String?, salt: String?, exclude: List<String>,
         passkey: Pair<String, String>?,
     ): Map<String, Any?> {
+        // Asked before the passkey is made, so a key lost here is retried harmlessly.
+        // Keys without credential management cannot delete the passkey later.
+        val canDeletePasskey = passkey?.let { withSession(device) { CredentialManagement.isSupported(it.cachedInfo) } }
         val user = if (passkey != null) {
             PublicKeyCredentialUserEntity(passkey.second, unb64(passkey.first), passkey.second)
         } else {
@@ -323,6 +339,7 @@ class FidoChannelHandler(private val activity: Activity) {
             "hmacCreateSecret" to true,
             "passkey" to (passkey != null),
         )
+        if (canDeletePasskey != null) reply["canDeletePasskey"] = canDeletePasskey
         if (salt != null) {
             reply["secret"] = secret(device, listOf(credentialId), salt, pin)["secret"]
         }

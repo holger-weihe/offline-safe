@@ -15,7 +15,11 @@ typedef SecurityKeyStatusCallback = void Function(SecurityKeyStatus status);
 class SecurityKeyRegistration {
   final String credentialId;
   final Uint8List secret;
-  const SecurityKeyRegistration(this.credentialId, this.secret);
+
+  /// For a passkey: false if the key cannot delete single passkeys (no
+  /// credential management), so it stays on the key until a reset.
+  final bool canDeletePasskey;
+  const SecurityKeyRegistration(this.credentialId, this.secret, {this.canDeletePasskey = true});
 }
 
 /// A local user whose passkeys [SecurityKeyService.discover] looks for.
@@ -115,7 +119,11 @@ class SecurityKeyService {
       },
       onStatus,
     );
-    return SecurityKeyRegistration(r['credentialId'] as String, decodeSecret(r['secret'] as String));
+    return SecurityKeyRegistration(
+      r['credentialId'] as String,
+      decodeSecret(r['secret'] as String),
+      canDeletePasskey: r['canDeletePasskey'] != false,
+    );
   }
 
   /// Reads the secret for [salt] from whichever of [credentialIds] is on the
@@ -229,8 +237,8 @@ class SecurityKeyException implements Exception {
             'Add it without "Save as passkey".',
         noPasskey => 'This security key holds no passkey for a user of this app. '
             'Enter your username, then tap "Use Security Key".',
-        deleteNotSupported => 'This security key cannot delete passkeys itself. '
-            'Delete it with the vendor\'s tool.',
+        deleteNotSupported => 'This security key cannot delete single passkeys. Only resetting its '
+            'FIDO2 application removes it, and that deletes all its passkeys and its PIN.',
         _ => 'The security key could not be used. Try again.',
       };
 

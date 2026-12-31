@@ -114,9 +114,12 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
           secret: registration.secret,
           passkey: input.passkey,
         );
-        _snack(input.passkey
-            ? 'Security key "${input.name}" added as a passkey.'
-            : 'Security key "${input.name}" added.');
+        _snack(switch ((input.passkey, registration.canDeletePasskey)) {
+          (false, _) => 'Security key "${input.name}" added.',
+          (true, true) => 'Security key "${input.name}" added as a passkey.',
+          (true, false) => 'Security key "${input.name}" added as a passkey. '
+              'This key cannot delete single passkeys later.',
+        });
       });
 
   Future<void> _removeKey(SecurityKeyEntry key) async {
