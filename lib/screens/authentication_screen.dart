@@ -3,6 +3,9 @@ import '../models/user.dart';
 import '../services/user_auth_service.dart';
 import '../services/biometric_auth_service.dart';
 import '../services/database_service.dart';
+import '../services/data_encryption_service.dart';
+import '../services/security_key_service.dart';
+import '../widgets/security_key_prompt.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 import 'package:sgpwmobile/utils/login_browser.dart';
 
@@ -45,6 +48,8 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
   String? _errorMessage;
   bool _canUseBiometric = false;
   List<User> _registeredUsers = [];
+  /// Users who turned password login off (no password field for them).
+  Set<String> _passwordOffUsers = {};
 
   @override
   void initState() {
@@ -85,9 +90,15 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
   Future<void> _loadRegisteredUsers() async {
     try {
       final users = await _userAuthService.getAllUsers();
+      final encryption = DataEncryptionService();
+      final off = <String>{
+        for (final u in users)
+          if (await encryption.isPasswordLoginDisabled(u.username)) u.username,
+      };
       if (!mounted) return;
       setState(() {
         _registeredUsers = users;
+        _passwordOffUsers = off;
       });
     } catch (e) {
       appLog('Error loading users: $e');
@@ -168,6 +179,90 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
           _isLoading = false;
         });
       }
+    }
+  }
+
+  /// Whether the typed username belongs to a user with password login off.
+  bool get _passwordOff => _passwordOffUsers.contains(_usernameController.text.trim());
+
+  void _finishLogin(AuthResult result) {
+    if (result.success && result.user != null) {
+      if (mounted) {
+        widget.onUserSelected?.call(result.user!);
+        widget.onLoginSuccess();
+      }
+    } else {
+      setState(() => _errorMessage = result.message);
+    }
+  }
+
+  /// The typed username, or null after asking for it.
+  String? _usernameFor(String what) {
+    final username = _usernameController.text.trim();
+    if (username.isEmpty) {
+      setState(() => _errorMessage = 'Enter your username, then tap "$what".');
+      return null;
+    }
+    return username;
+  }
+
+  Future<void> _handleSecurityKeyLogin() async {
+    final username = _usernameFor('Use Security Key');
+    if (username == null) return;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      final challenge = await _userAuthService.securityKeyChallenge(username);
+      if (!mounted) return;
+      if (challenge == null) {
+        setState(() => _errorMessage = 'No security key is registered for this user.');
+        return;
+      }
+      final pin = await askSecurityKeyPin(context);
+      if (pin == null || !mounted) return;
+      final secret = await runWithSecurityKey(
+        context,
+        title: 'Log in with security key',
+        action: (onStatus) => SecurityKeyService.getSecret(
+          credentialIds: challenge.credentialIds,
+          salt: challenge.salt,
+          pin: pin,
+          onStatus: onStatus,
+        ),
+      );
+      if (secret == null) return;
+      _finishLogin(await _userAuthService.loginWithSecurityKey(
+        username,
+        credentialId: secret.credentialId,
+        secret: secret.secret,
+      ));
+    } on SecurityKeyException catch (e) {
+      appLog('[LOGIN] Security key: $e');
+      setState(() => _errorMessage = e.userMessage);
+    } catch (e) {
+      setState(() => _errorMessage = 'Login error: ${e.toString()}');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _handleRecoveryCodeLogin() async {
+    final username = _usernameFor('Use recovery code');
+    if (username == null) return;
+    final code = await askRecoveryCode(context);
+    if (code == null || !mounted) return;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+    try {
+      _finishLogin(await _userAuthService.loginWithRecoveryCode(username, code));
+    } catch (e) {
+      setState(() => _errorMessage = 'Login error: ${e.toString()}');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -298,10 +393,12 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                   ),
                 ),
                 enabled: !_isLoading,
+                onChanged: (_) => setState(() {}),
               ),
               const SizedBox(height: 16),
 
               // Password field
+              if (!_isLogin || !_passwordOff) ...[
               TextField(
                 controller: _passwordController,
                 decoration: InputDecoration(
@@ -325,6 +422,13 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                 enabled: !_isLoading,
               ),
               const SizedBox(height: 16),
+              ] else ...[
+                Text(
+                  'Password login is off for this user. Log in with a security key or the recovery code.',
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 16),
+              ],
 
               // Confirm password field (for register)
               if (!_isLogin)
@@ -376,6 +480,7 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                 ),
 
               // Login/Register button
+              if (!_isLogin || !_passwordOff) ...[
               ElevatedButton(
                 onPressed: _isLoading
                     ? null
@@ -392,6 +497,32 @@ class _AuthenticationScreenState extends State<AuthenticationScreen> {
                     : Text(_isLogin ? 'Login' : 'Create User'),
               ),
               const SizedBox(height: 16),
+              ],
+
+              // Security key and recovery code (login mode)
+              if (_isLogin && SecurityKeyService.isSupported && _registeredUsers.isNotEmpty) ...[
+                if (_passwordOff)
+                  FilledButton.icon(
+                    onPressed: _isLoading ? null : _handleSecurityKeyLogin,
+                    icon: const Icon(Icons.key),
+                    label: const Text('Use Security Key'),
+                    style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
+                  )
+                else
+                  OutlinedButton.icon(
+                    onPressed: _isLoading ? null : _handleSecurityKeyLogin,
+                    icon: const Icon(Icons.key),
+                    label: const Text('Use Security Key'),
+                  ),
+                Center(
+                  child: TextButton(
+                    onPressed: _isLoading ? null : _handleRecoveryCodeLogin,
+                    child: const Text('Use recovery code'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+
 
               // Biometric button (if available and login mode)
               if (_canUseBiometric && _isLogin && _registeredUsers.isNotEmpty)

@@ -205,6 +205,14 @@ class UserAuthService {
         );
       }
 
+      if (await _encryptionService.isPasswordLoginDisabled(username)) {
+        return AuthResult(
+          success: false,
+          message: 'Password login is turned off for this user. '
+              'Use a security key or the recovery code.',
+        );
+      }
+
       // Verify password
       if (!await _verifyPassword(password, user.passwordHash)) {
         return AuthResult(
@@ -308,6 +316,90 @@ class UserAuthService {
     }
   }
 
+  /// What a security key login for [username] needs: the user's credential
+  /// ids and salt. Null if the user has no security keys.
+  Future<({List<String> credentialIds, String salt})?> securityKeyChallenge(String username) async {
+    final keys = await _encryptionService.securityKeys(username);
+    if (keys.isEmpty) return null;
+    return (
+      credentialIds: keys.map((k) => k.credentialId).toList(),
+      salt: await _encryptionService.securityKeySalt(username),
+    );
+  }
+
+  /// Log in with the secret a registered security key returned.
+  Future<AuthResult> loginWithSecurityKey(
+    String username, {
+    required String credentialId,
+    required List<int> secret,
+  }) =>
+      _loginWith(username, () async {
+        try {
+          await _encryptionService.unlockWithSecurityKey(username,
+              credentialId: credentialId, secret: secret);
+          return null;
+        } on SecurityKeyUnlockException {
+          return 'This security key is not registered for this user.';
+        }
+      });
+
+  /// Log in with the recovery code.
+  Future<AuthResult> loginWithRecoveryCode(String username, String code) =>
+      _loginWith(username, () async {
+        try {
+          await _encryptionService.unlockWithRecoveryCode(username, code);
+          return null;
+        } on RecoveryCodeException {
+          return 'Wrong recovery code.';
+        }
+      });
+
+  /// [unlock] returns null on success or the message to show.
+  Future<AuthResult> _loginWith(String username, Future<String?> Function() unlock) async {
+    try {
+      final user = await _databaseService.getUser(username);
+      if (user == null) {
+        return AuthResult(success: false, message: 'User not found');
+      }
+      final error = await unlock();
+      if (error != null) return AuthResult(success: false, message: error);
+      await _databaseService.updateLastLogin(username);
+      return AuthResult(
+        success: true,
+        message: 'Login successful',
+        user: await _databaseService.getUser(username),
+      );
+    } catch (e) {
+      return AuthResult(success: false, message: 'Login failed: ${e.toString()}');
+    }
+  }
+
+  /// Checks a security key or the recovery code for [username] without
+  /// logging in (to confirm deleting the user or turning password login on).
+  /// Give either [credentialId] and [secret], or [recoveryCode].
+  Future<bool> verifySecondFactor(
+    String username, {
+    String? credentialId,
+    List<int>? secret,
+    String? recoveryCode,
+  }) async {
+    try {
+      if (recoveryCode != null) {
+        await _encryptionService.unlockWithRecoveryCode(username, recoveryCode);
+      } else if (credentialId != null && secret != null) {
+        await _encryptionService.unlockWithSecurityKey(username,
+            credentialId: credentialId, secret: secret);
+      } else {
+        return false;
+      }
+      return true;
+    } on SecurityKeyUnlockException {
+      return false;
+    } on RecoveryCodeException {
+      return false;
+    }
+  }
+
   /// Whether the user turned password login off.
   Future<bool> isPasswordLoginDisabled(String username) =>
       _encryptionService.isPasswordLoginDisabled(username);
@@ -360,9 +452,13 @@ class UserAuthService {
 
   /// Delete a user (user can only delete themselves)
   /// All associated data will be cascaded deleted
+  ///
+  /// Give the user's [password], or set [confirmedWithSecondFactor] after
+  /// [verifySecondFactor] succeeded (users with password login off).
   Future<AuthResult> deleteUser({
     required String username,
-    required String password,
+    String password = '',
+    bool confirmedWithSecondFactor = false,
   }) async {
     try {
       // Retrieve user
@@ -376,7 +472,7 @@ class UserAuthService {
       }
 
       // Verify password for security
-      if (!await _verifyPassword(password, user.passwordHash)) {
+      if (!confirmedWithSecondFactor && !await _verifyPassword(password, user.passwordHash)) {
         return AuthResult(
           success: false,
           message: 'Password is incorrect. User not deleted.',

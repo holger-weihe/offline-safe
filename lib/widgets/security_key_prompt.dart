@@ -2,7 +2,9 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_lock.dart';
+import '../services/data_encryption_service.dart';
 import '../services/security_key_service.dart';
+import '../services/user_auth_service.dart';
 
 /// Shows "hold your security key" while [action] waits for a key, with the
 /// key handler's status and a Cancel button.
@@ -132,5 +134,129 @@ class _PinDialogState extends State<_PinDialog> {
         ),
       ],
     );
+  }
+}
+
+/// Asks for the recovery code. Returns null if cancelled.
+Future<String?> askRecoveryCode(BuildContext context) {
+  return showDialog<String>(
+    context: context,
+    builder: (context) => const _RecoveryCodeInputDialog(),
+  );
+}
+
+class _RecoveryCodeInputDialog extends StatefulWidget {
+  const _RecoveryCodeInputDialog();
+
+  @override
+  State<_RecoveryCodeInputDialog> createState() => _RecoveryCodeInputDialogState();
+}
+
+class _RecoveryCodeInputDialogState extends State<_RecoveryCodeInputDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  bool get _valid => DataEncryptionService.normalizeRecoveryCode(_controller.text).length == 25;
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Recovery code'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        textCapitalization: TextCapitalization.characters,
+        autocorrect: false,
+        enableSuggestions: false,
+        keyboardType: TextInputType.visiblePassword,
+        decoration: const InputDecoration(
+          labelText: 'Recovery code',
+          hintText: 'XXXXX-XXXXX-XXXXX-XXXXX-XXXXX',
+          border: OutlineInputBorder(),
+        ),
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) {
+          if (_valid) Navigator.pop(context, _controller.text);
+        },
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        FilledButton(
+          onPressed: _valid ? () => Navigator.pop(context, _controller.text) : null,
+          child: const Text('Continue'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Confirms [username] with one of their security keys or the recovery
+/// code, for actions that would otherwise ask for the password. Returns
+/// true when confirmed; failures are shown in a snack bar.
+Future<bool> confirmWithSecondFactor(
+  BuildContext context, {
+  required String username,
+  required UserAuthService userAuth,
+  required String title,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  void show(String text) => messenger?.showSnackBar(SnackBar(content: Text(text)));
+
+  final challenge = SecurityKeyService.isSupported ? await userAuth.securityKeyChallenge(username) : null;
+  final hasCode = await DataEncryptionService().hasRecoveryCode(username);
+  if (!context.mounted) return false;
+  if (challenge == null && !hasCode) {
+    show('This user has no security key or recovery code to confirm with.');
+    return false;
+  }
+
+  final choice = await showDialog<String>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: const Text('Confirm with one of your security keys or your recovery code.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        if (hasCode)
+          TextButton(onPressed: () => Navigator.pop(context, 'code'), child: const Text('Recovery code')),
+        if (challenge != null)
+          FilledButton(onPressed: () => Navigator.pop(context, 'key'), child: const Text('Security key')),
+      ],
+    ),
+  );
+  if (choice == null || !context.mounted) return false;
+
+  try {
+    bool ok;
+    if (choice == 'key') {
+      final pin = await askSecurityKeyPin(context);
+      if (pin == null || !context.mounted) return false;
+      final r = await runWithSecurityKey(
+        context,
+        title: title,
+        action: (onStatus) => SecurityKeyService.getSecret(
+          credentialIds: challenge!.credentialIds,
+          salt: challenge.salt,
+          pin: pin,
+          onStatus: onStatus,
+        ),
+      );
+      if (r == null) return false;
+      ok = await userAuth.verifySecondFactor(username, credentialId: r.credentialId, secret: r.secret);
+    } else {
+      final code = await askRecoveryCode(context);
+      if (code == null) return false;
+      ok = await userAuth.verifySecondFactor(username, recoveryCode: code);
+    }
+    if (!ok) show(choice == 'key' ? 'This security key is not registered for this user.' : 'Wrong recovery code.');
+    return ok;
+  } on SecurityKeyException catch (e) {
+    show(e.userMessage);
+    return false;
   }
 }

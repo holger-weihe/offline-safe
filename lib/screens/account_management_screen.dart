@@ -17,6 +17,7 @@ import '../utils/storage_scope.dart';
 import 'change_password_screen.dart';
 import 'security_keys_screen.dart';
 import '../services/security_key_service.dart';
+import '../widgets/security_key_prompt.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
 class AccountManagementScreen extends StatefulWidget {
@@ -315,7 +316,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
   }
 
-  Future<void> _handleDeleteUser(String username, String password) async {
+  Future<void> _handleDeleteUser(String username, String password, {bool confirmedWithSecondFactor = false}) async {
     setState(() {
       _isDeleting = true;
       _errorMessage = null;
@@ -342,6 +343,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       final result = await _userAuthService.deleteUser(
         username: username,
         password: password,
+        confirmedWithSecondFactor: confirmedWithSecondFactor,
       );
 
       if (result.success) {
@@ -390,6 +392,46 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         });
       }
     }
+  }
+
+  /// Users with password login off confirm with a security key or the
+  /// recovery code instead of the password.
+  Future<void> _confirmDeleteUser(User user) async {
+    if (!await DataEncryptionService().isPasswordLoginDisabled(user.username)) {
+      if (mounted) _showDeleteConfirmDialog(user);
+      return;
+    }
+    if (!mounted) return;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete User'),
+        content: Text(
+          'Delete user "${user.username}"? This cannot be undone. All data of this '
+          'user will be permanently deleted.\n\nYou will confirm with a security key '
+          'or the recovery code.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    final confirmed = await confirmWithSecondFactor(
+      context,
+      username: user.username,
+      userAuth: _userAuthService,
+      title: 'Confirm deleting "${user.username}"',
+    );
+    if (confirmed) await _handleDeleteUser(user.username, '', confirmedWithSecondFactor: true);
   }
 
   void _showDeleteConfirmDialog(User user) {
@@ -781,7 +823,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                             ?.call(user);
                                       } else if (value ==
                                           'delete') {
-                                        _showDeleteConfirmDialog(
+                                        _confirmDeleteUser(
                                           user,
                                         );
                                       }

@@ -23,6 +23,9 @@ class FakeUserDatabase extends DatabaseService {
 
   @override
   Future<void> updateLastLogin(String username) async {}
+
+  @override
+  Future<void> deleteUser(String username) async => users.remove(username);
 }
 
 /// A hash exactly as earlier versions wrote it.
@@ -180,6 +183,88 @@ void main() {
       DataEncryptionService.lockAll();
       expect((await service.login(username: 'alice', password: 'New-pass-123')).success, isTrue);
       expect((await service.login(username: 'alice', password: password)).success, isFalse);
+    });
+  });
+  group('security key and recovery code login', () {
+    final secretA = List<int>.generate(32, (i) => i);
+    final secretB = List<int>.generate(32, (i) => 100 + i);
+
+    /// Registers alice with two keys and a recovery code, then locks.
+    Future<String> aliceReady({bool passwordOff = false}) async {
+      final service = newService();
+      await service.register(username: 'alice', password: password);
+      await service.login(username: 'alice', password: password);
+      final enc = DataEncryptionService(pbkdf2Iterations: 1000);
+      await enc.securityKeySalt('alice');
+      await enc.addSecurityKey('alice', name: 'A', credentialId: 'a', secret: secretA);
+      await enc.addSecurityKey('alice', name: 'B', credentialId: 'b', secret: secretB);
+      final code = await enc.createRecoveryCode('alice');
+      if (passwordOff) await service.disablePasswordLogin('alice');
+      DataEncryptionService.lockAll();
+      return code;
+    }
+
+    test('the challenge lists all credentials and the salt', () async {
+      await aliceReady();
+      final service = newService();
+      final challenge = await service.securityKeyChallenge('alice');
+      expect(challenge!.credentialIds, ['a', 'b']);
+      expect(challenge.salt, await DataEncryptionService().securityKeySalt('alice'));
+      expect(await service.securityKeyChallenge('bob'), isNull);
+    });
+
+    test('a registered key logs in and unlocks the data key', () async {
+      await aliceReady(passwordOff: true);
+      final service = newService();
+      final result = await service.loginWithSecurityKey('alice', credentialId: 'b', secret: secretB);
+      expect(result.success, isTrue);
+      expect(result.user!.username, 'alice');
+      expect(DataEncryptionService().isUnlocked('alice'), isTrue);
+    });
+
+    test('a wrong key, unknown credential or user does not log in', () async {
+      await aliceReady();
+      final service = newService();
+      expect((await service.loginWithSecurityKey('alice', credentialId: 'a', secret: secretB)).success, isFalse);
+      expect((await service.loginWithSecurityKey('alice', credentialId: 'x', secret: secretA)).success, isFalse);
+      expect((await service.loginWithSecurityKey('bob', credentialId: 'a', secret: secretA)).message,
+          'User not found');
+      expect(DataEncryptionService().isUnlocked('alice'), isFalse);
+    });
+
+    test('the recovery code logs in; a wrong one does not', () async {
+      final code = await aliceReady(passwordOff: true);
+      final service = newService();
+      final wrong = await service.loginWithRecoveryCode('alice', 'AAAAA-AAAAA-AAAAA-AAAAA-AAAAA');
+      expect(wrong.success, isFalse);
+      expect(wrong.message, 'Wrong recovery code.');
+      expect((await service.loginWithRecoveryCode('alice', code.toLowerCase())).success, isTrue);
+    });
+
+    test('password login is refused with a clear message while it is off', () async {
+      await aliceReady(passwordOff: true);
+      final result = await newService().login(username: 'alice', password: password);
+      expect(result.success, isFalse);
+      expect(result.message, contains('Password login is turned off'));
+    });
+
+    test('verifySecondFactor checks a key or the code', () async {
+      final code = await aliceReady();
+      final service = newService();
+      expect(await service.verifySecondFactor('alice', credentialId: 'a', secret: secretA), isTrue);
+      expect(await service.verifySecondFactor('alice', credentialId: 'a', secret: secretB), isFalse);
+      expect(await service.verifySecondFactor('alice', recoveryCode: code), isTrue);
+      expect(await service.verifySecondFactor('alice', recoveryCode: 'nope'), isFalse);
+      expect(await service.verifySecondFactor('alice'), isFalse);
+    });
+
+    test('deleting needs the password unless confirmed with a key or code', () async {
+      await aliceReady(passwordOff: true);
+      final service = newService();
+      expect((await service.deleteUser(username: 'alice')).success, isFalse);
+      expect(db.users, contains('alice'));
+      expect((await service.deleteUser(username: 'alice', confirmedWithSecondFactor: true)).success, isTrue);
+      expect(db.users, isNot(contains('alice')));
     });
   });
 }

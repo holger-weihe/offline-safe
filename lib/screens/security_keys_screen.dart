@@ -171,6 +171,15 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
 
   Future<void> _setPasswordLogin(bool on) async {
     if (on) {
+      // Someone with the unlocked phone must not be able to set a password
+      // of their own: confirm with a key or the recovery code first.
+      final confirmed = await confirmWithSecondFactor(
+        context,
+        username: _user,
+        userAuth: _userAuth,
+        title: 'Turn password login on',
+      );
+      if (!confirmed || !mounted) return;
       final password = await showDialog<String>(
         context: context,
         builder: (_) => _NewPasswordDialog(validate: _userAuth.validatePassword),
@@ -285,7 +294,7 @@ class _SecurityKeysScreenState extends State<SecurityKeysScreen> {
                           Text(
                             _hasRecoveryCode
                                 ? 'A recovery code is set. Use it if your security keys are lost.'
-                                : 'A one-time code to get in if your security keys are lost.',
+                                : 'A code to get in if your security keys are lost.',
                           ),
                           const SizedBox(height: 12),
                           Wrap(
