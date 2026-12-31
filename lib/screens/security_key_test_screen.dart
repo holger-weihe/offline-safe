@@ -6,12 +6,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/app_lock.dart';
+import '../services/security_key_service.dart';
 
-/// FEASIBILITY TEST ONLY: checks whether a FIDO2 security key can give the
-/// app a stable secret (the hmac-secret extension) over NFC or USB.
+/// TEMPORARY TEST SCREEN: checks that FIDO2 security keys give the app a
+/// stable secret (hmac-secret) over NFC or USB. Removed before release.
 ///
-/// Nothing here is stored: the credential and salt live only while this
-/// screen is open, and the secret is shown only as a short fingerprint.
+/// Nothing here is stored: credentials and the salt live only while this
+/// screen is open, and secrets are shown only as a short fingerprint.
 class SecurityKeyTestScreen extends StatefulWidget {
   const SecurityKeyTestScreen({super.key});
 
@@ -20,87 +21,103 @@ class SecurityKeyTestScreen extends StatefulWidget {
 }
 
 class _SecurityKeyTestScreenState extends State<SecurityKeyTestScreen> {
-  static const _channel = MethodChannel('com.example.sgpwmobile/fido');
-
   final _pinController = TextEditingController();
   final _log = <String>[];
-  String? _credentialId;
-  String? _salt;
-  String? _firstFingerprint;
+
+  /// Credential id -> fingerprint of the secret seen at registration.
+  final _registered = <String, String>{};
+  late final String _salt;
   bool _busy = false;
+  String? _status;
+
+  @override
+  void initState() {
+    super.initState();
+    final random = Random.secure();
+    _salt = base64Url
+        .encode(List<int>.generate(32, (_) => random.nextInt(256)))
+        .replaceAll('=', '');
+  }
 
   @override
   void dispose() {
     _pinController.dispose();
-    if (_busy) _channel.invokeMethod('cancel');
+    if (_busy) SecurityKeyService.cancel();
     super.dispose();
   }
 
-  String? get _pin => _pinController.text.isEmpty ? null : _pinController.text;
-
   void _add(String line) => setState(() => _log.insert(0, line));
 
+  void _onStatus(SecurityKeyStatus status) {
+    if (!mounted) return;
+    setState(() => _status = switch (status) {
+          SecurityKeyStatus.keyFound => 'Key found. Hold it still...',
+          SecurityKeyStatus.keyLost => 'The key moved away. Hold it to the phone again.',
+        });
+    if (status == SecurityKeyStatus.keyLost) _add('Key lost, waiting for it again');
+  }
+
   Future<void> _run(String label, Future<void> Function() work) async {
-    setState(() => _busy = true);
-    _add('$label: hold the key to the back of the phone or plug it in...');
+    setState(() {
+      _busy = true;
+      _status = 'Hold the key to the back of the phone or plug it in...';
+    });
     try {
       await AppLock.busy(work);
-    } on PlatformException catch (e) {
-      _add('$label failed: ${e.code} ${e.message ?? ''}');
+      HapticFeedback.mediumImpact();
+    } on SecurityKeyException catch (e) {
+      _add('$label: ${e.userMessage} [${e.code}]');
     } catch (e) {
       _add('$label failed: $e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = null;
+        });
+      }
     }
   }
 
+  String _fingerprint(List<int> secret) => sha256.convert(secret).toString().substring(0, 16);
+
+  String _short(String s) => s.length <= 10 ? s : '${s.substring(0, 10)}...';
+
   Future<void> _info() => _run('Key info', () async {
-        final r = Map<String, dynamic>.from(
-            await _channel.invokeMethod('info') as Map);
+        final r = await SecurityKeyService.info(onStatus: _onStatus);
         final extensions = List<String>.from(r['extensions'] as List? ?? []);
         final options = Map<String, dynamic>.from(r['options'] as Map? ?? {});
-        _add('Key info (${r['transport']}): versions ${r['versions']}\n'
-            'extensions $extensions\n'
-            'hmac-secret: ${extensions.contains('hmac-secret') ? 'YES' : 'NO'}\n'
+        _add('Key info (${r['transport']}): hmac-secret '
+            '${extensions.contains('hmac-secret') ? 'YES' : 'NO'}, '
             'PIN set: ${options['clientPin'] ?? 'not supported'}\n'
-            'options $options\n'
-            'AAGUID ${r['aaguid']}, firmware ${r['firmware']}, '
-            'min PIN length ${r['minPinLength']}');
+            'versions ${r['versions']}\nextensions $extensions');
       });
 
   Future<void> _register() => _run('Register', () async {
-        final r = Map<String, dynamic>.from(
-            await _channel.invokeMethod('register', {'pin': _pin}) as Map);
-        final random = Random.secure();
-        setState(() {
-          _credentialId = r['credentialId'] as String;
-          _salt = base64Url
-              .encode(List<int>.generate(32, (_) => random.nextInt(256)))
-              .replaceAll('=', '');
-          _firstFingerprint = null;
-        });
-        _add('Registered (${r['transport']}): credential '
-            '${_short(_credentialId!)}, hmacCreateSecret ${r['hmacCreateSecret']}');
+        final r = await SecurityKeyService.register(
+          salt: _salt,
+          pin: _pinController.text,
+          onStatus: _onStatus,
+        );
+        final fp = _fingerprint(r.secret);
+        setState(() => _registered[r.credentialId] = fp);
+        _add('Registered key ${_registered.length}: ${_short(r.credentialId)}, '
+            'secret $fp');
       });
 
   Future<void> _secret() => _run('Get secret', () async {
-        final r = Map<String, dynamic>.from(await _channel.invokeMethod(
-            'secret',
-            {'credentialId': _credentialId, 'salt': _salt, 'pin': _pin}) as Map);
-        final secret = r['secret'] as String;
-        final bytes = base64Url.decode(base64Url.normalize(secret));
-        final fingerprint =
-            sha256.convert(bytes).toString().substring(0, 16);
-        final first = _firstFingerprint;
-        _firstFingerprint ??= fingerprint;
-        final verdict = first == null
-            ? 'first read'
-            : (first == fingerprint ? 'SAME as the first read' : 'DIFFERENT from the first read');
-        _add('Secret (${r['transport']}): ${bytes.length} bytes, '
-            'fingerprint $fingerprint ($verdict)');
+        final r = await SecurityKeyService.getSecret(
+          credentialIds: _registered.keys.toList(),
+          salt: _salt,
+          pin: _pinController.text,
+          onStatus: _onStatus,
+        );
+        final fp = _fingerprint(r.secret);
+        final index = _registered.keys.toList().indexOf(r.credentialId) + 1;
+        final same = _registered[r.credentialId] == fp;
+        _add('Key $index answered: secret $fp '
+            '(${same ? 'SAME as at registration' : 'DIFFERENT from registration'})');
       });
-
-  String _short(String s) => s.length <= 12 ? s : '${s.substring(0, 12)}...';
 
   @override
   Widget build(BuildContext context) {
@@ -110,8 +127,9 @@ class _SecurityKeyTestScreenState extends State<SecurityKeyTestScreen> {
         padding: const EdgeInsets.all(16),
         children: [
           const Text(
-            'Feasibility test. Enter the key\'s PIN if it has one; it is passed '
-            'to the key only and never stored.',
+            'Temporary test. Enter the key\'s PIN; it is passed to the key only '
+            'and never stored. Register several keys, then Get secret with any '
+            'of them.',
           ),
           const SizedBox(height: 12),
           TextField(
@@ -129,21 +147,15 @@ class _SecurityKeyTestScreenState extends State<SecurityKeyTestScreen> {
             spacing: 8,
             runSpacing: 8,
             children: [
+              FilledButton(onPressed: _busy ? null : _info, child: const Text('Key info')),
+              FilledButton(onPressed: _busy ? null : _register, child: const Text('Register')),
               FilledButton(
-                onPressed: _busy ? null : _info,
-                child: const Text('Key info'),
-              ),
-              FilledButton(
-                onPressed: _busy ? null : _register,
-                child: const Text('Register'),
-              ),
-              FilledButton(
-                onPressed: _busy || _credentialId == null ? null : _secret,
+                onPressed: _busy || _registered.isEmpty ? null : _secret,
                 child: const Text('Get secret'),
               ),
               if (_busy)
                 OutlinedButton(
-                  onPressed: () => _channel.invokeMethod('cancel'),
+                  onPressed: SecurityKeyService.cancel,
                   child: const Text('Cancel'),
                 ),
             ],
@@ -151,6 +163,8 @@ class _SecurityKeyTestScreenState extends State<SecurityKeyTestScreen> {
           if (_busy) ...[
             const SizedBox(height: 12),
             const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            Text(_status ?? ''),
           ],
           const SizedBox(height: 16),
           for (final line in _log)
