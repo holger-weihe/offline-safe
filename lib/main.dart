@@ -13,6 +13,7 @@ import 'services/avatar_service.dart';
 import 'screens/authentication_screen.dart';
 import 'screens/account_management_screen.dart';
 import 'screens/backup_screen.dart';
+import 'screens/security_key_test_screen.dart';
 import 'services/backup_service.dart';
 import 'services/pending_vault_store.dart';
 import 'services/app_lock.dart';
@@ -686,6 +687,9 @@ class _AppNavigatorState extends State<AppNavigator> with WidgetsBindingObserver
                 });
               } else if (value == 'backup') {
                 _openBackup();
+              } else if (value == 'security_key_test') {
+                Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const SecurityKeyTestScreen()));
               } else if (value == 'logout') {
                 _handleLogout();
               }
@@ -742,6 +746,16 @@ class _AppNavigatorState extends State<AppNavigator> with WidgetsBindingObserver
                       Icon(Icons.backup, size: 20),
                       SizedBox(width: 12),
                       Text('Backup and Restore'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem<String>(
+                  value: 'security_key_test',
+                  child: Row(
+                    children: [
+                      Icon(Icons.key, size: 20),
+                      SizedBox(width: 12),
+                      Text('Security key test'),
                     ],
                   ),
                 ),

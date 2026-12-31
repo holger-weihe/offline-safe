@@ -48,6 +48,9 @@ class MainActivity : FlutterFragmentActivity() {
         // Fast PBKDF2 for login, the data key and backups
         KdfChannelHandler().setupChannel(flutterEngine)
 
+        // FIDO2 security keys (feasibility test)
+        FidoChannelHandler(this).setupChannel(flutterEngine)
+
         // Setup biometric method channel
         setupBiometricChannel(flutterEngine)
     }
