@@ -459,6 +459,7 @@ class _AddKeyDialogState extends State<_AddKeyDialog> {
             decoration: const InputDecoration(
               labelText: 'Security key PIN',
               helperText: 'The PIN of the key itself, not your app password.',
+              helperMaxLines: 2,
               border: OutlineInputBorder(),
             ),
             onChanged: (_) => setState(() {}),

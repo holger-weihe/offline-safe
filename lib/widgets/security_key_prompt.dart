@@ -121,6 +121,7 @@ class _PinDialogState extends State<_PinDialog> {
             decoration: const InputDecoration(
               labelText: 'PIN',
               helperText: 'The PIN of the key itself, not your app password.',
+              helperMaxLines: 2,
               border: OutlineInputBorder(),
             ),
             onChanged: (_) => setState(() {}),
