@@ -15,6 +15,9 @@ import '../services/local_vault_store.dart';
 import '../services/app_lock.dart';
 import '../utils/storage_scope.dart';
 import 'change_password_screen.dart';
+import 'security_keys_screen.dart';
+import '../services/security_key_service.dart';
+import '../widgets/security_key_prompt.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
 class AccountManagementScreen extends StatefulWidget {
@@ -48,6 +51,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   bool _isDeleting = false;
   bool _isTogglingBiometric = false;
   int _idleMinutes = AppLock.idleMinutes;
+  bool _passwordLoginOff = false;
   String? _errorMessage;
   String? _avatarBase64;
   /// Avatars of the other registered users, by username, for the list.
@@ -60,6 +64,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     _loadUsers();
     _loadAvatar();
     _loadIdleMinutes();
+    _loadPasswordLoginState();
+  }
+
+  Future<void> _loadPasswordLoginState() async {
+    final off = await DataEncryptionService().isPasswordLoginDisabled(widget.currentUsername);
+    if (mounted) setState(() => _passwordLoginOff = off);
   }
 
   Future<void> _loadIdleMinutes() async {
@@ -306,7 +316,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     }
   }
 
-  Future<void> _handleDeleteUser(String username, String password) async {
+  Future<void> _handleDeleteUser(String username, String password, {bool confirmedWithSecondFactor = false}) async {
     setState(() {
       _isDeleting = true;
       _errorMessage = null;
@@ -333,6 +343,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
       final result = await _userAuthService.deleteUser(
         username: username,
         password: password,
+        confirmedWithSecondFactor: confirmedWithSecondFactor,
       );
 
       if (result.success) {
@@ -381,6 +392,46 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
         });
       }
     }
+  }
+
+  /// Users with password login off confirm with a security key or the
+  /// recovery code instead of the password.
+  Future<void> _confirmDeleteUser(User user) async {
+    if (!await DataEncryptionService().isPasswordLoginDisabled(user.username)) {
+      if (mounted) _showDeleteConfirmDialog(user);
+      return;
+    }
+    if (!mounted) return;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete User'),
+        content: Text(
+          'Delete user "${user.username}"? This cannot be undone. All data of this '
+          'user will be permanently deleted.\n\nYou will confirm with a security key '
+          'or the recovery code.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(context).colorScheme.error,
+              foregroundColor: Theme.of(context).colorScheme.onError,
+            ),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    final confirmed = await confirmWithSecondFactor(
+      context,
+      username: user.username,
+      userAuth: _userAuthService,
+      title: 'Confirm deleting "${user.username}"',
+    );
+    if (confirmed) await _handleDeleteUser(user.username, '', confirmedWithSecondFactor: true);
   }
 
   void _showDeleteConfirmDialog(User user) {
@@ -636,8 +687,37 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                             const SizedBox(height: 12),
+                            if (SecurityKeyService.isSupported) ...[
+                              OutlinedButton(
+                                onPressed: () async {
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => SecurityKeysScreen(username: widget.currentUsername),
+                                    ),
+                                  );
+                                  await _loadPasswordLoginState();
+                                },
+                                child: const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.key),
+                                    SizedBox(width: 8),
+                                    Text('Security Keys'),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            if (_passwordLoginOff)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text(
+                                  'Password login is off. Turn it on under Security Keys to set a password.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ),
                             ElevatedButton(
-                              onPressed: () {
+                              onPressed: _passwordLoginOff ? null : () {
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (context) =>
@@ -743,7 +823,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                                             ?.call(user);
                                       } else if (value ==
                                           'delete') {
-                                        _showDeleteConfirmDialog(
+                                        _confirmDeleteUser(
                                           user,
                                         );
                                       }

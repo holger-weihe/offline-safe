@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:io' show Platform;
 import 'package:crypto/crypto.dart';
 import 'package:encrypt/encrypt.dart' as encrypt;
@@ -38,6 +39,14 @@ class DataEncryptionService {
   static const String _legacyKeyPrefix = 'data_encryption_key_v2_';
   static const String _passwordWrapPrefix = 'dek_pw_';
   static const String _biometricWrapPrefix = 'dek_bio_';
+  static const String _securityKeysPrefix = 'dek_fido_';
+  static const String _recoveryWrapPrefix = 'dek_rc_';
+  static const String _passwordOffPrefix = 'dek_pw_off_';
+
+  static const int _recoveryGroups = 5;
+  static const int _recoveryGroupLength = 5;
+  // 31 characters, without 0/O and 1/I/L.
+  static const String _recoveryAlphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
   /// On other platforms (no biometric-bound key), biometric login keeps the
   /// data key here, protected by the device's secure storage only.
@@ -86,6 +95,9 @@ class DataEncryptionService {
   /// Creates the data key on first use, or adopts the key an earlier version
   /// stored unwrapped, and stores it wrapped by [password].
   Future<void> unlockWithPassword(String username, String password) async {
+    if (await isPasswordLoginDisabled(username)) {
+      throw PasswordLoginDisabledException();
+    }
     final wrapJson = await _storage.read(key: '$_passwordWrapPrefix$username');
     if (wrapJson != null) {
       try {
@@ -104,6 +116,7 @@ class DataEncryptionService {
       // read any more; cached passwords are simply fetched again online.
       key = encrypt.Key.fromSecureRandom(32);
       await _deleteBiometricWraps(username);
+      await _deleteSecondFactorWraps(username);
     }
     await _storage.write(
       key: '$_passwordWrapPrefix$username',
@@ -191,6 +204,267 @@ class DataEncryptionService {
     _unlockedKeys[username] = encrypt.Key(base64.decode(stored));
   }
 
+  // ---------------------------------------------------------------------------
+  // Security keys and recovery code
+  // ---------------------------------------------------------------------------
+
+  /// Whether the user turned password login off (only possible with enough
+  /// security keys and/or a recovery code, see [canDisablePasswordLogin]).
+  Future<bool> isPasswordLoginDisabled(String username) async =>
+      await _storage.read(key: '$_passwordOffPrefix$username') != null;
+
+  /// Password login may only be turned off while at least two other ways in
+  /// remain: two security keys, or one security key and the recovery code.
+  static bool canDisablePasswordLogin(int securityKeyCount, bool hasRecoveryCode) =>
+      securityKeyCount >= 2 || (securityKeyCount >= 1 && hasRecoveryCode);
+
+  /// The salt sent to every security key of this user (hmac-secret). It is
+  /// created on first use and kept, so one request can name all of the
+  /// user's keys and whichever key is presented answers.
+  Future<String> securityKeySalt(String username) async {
+    final record = await _readSecurityKeys(username);
+    final salt = record['salt'] as String?;
+    if (salt != null) return salt;
+    final created = base64Url.encode(encrypt.IV.fromSecureRandom(32).bytes).replaceAll('=', '');
+    record['salt'] = created;
+    await _writeSecurityKeys(username, record);
+    return created;
+  }
+
+  /// The user handle stored with this user's passkeys (base64url, 16 random
+  /// bytes). It is created on first use and kept; a passkey on a key names
+  /// its user by it, so a login needs no username.
+  Future<String> passkeyUserHandle(String username) async {
+    final record = await _readSecurityKeys(username);
+    final handle = record['uid'] as String?;
+    if (handle != null) return handle;
+    final created = base64Url.encode(encrypt.IV.fromSecureRandom(16).bytes).replaceAll('=', '');
+    record['uid'] = created;
+    await _writeSecurityKeys(username, record);
+    return created;
+  }
+
+  /// What a login without a username needs to find this user's passkeys:
+  /// the user handle, the salt and the passkeys' credential ids. Null if the
+  /// user has no passkeys.
+  Future<({String userHandle, String salt, List<String> credentialIds})?> passkeyLookup(
+      String username) async {
+    final record = await _readSecurityKeys(username);
+    final handle = record['uid'] as String?;
+    final salt = record['salt'] as String?;
+    final ids = [
+      for (final k in (record['keys'] as List? ?? const []))
+        if ((k as Map)['rk'] == true) k['cred'] as String,
+    ];
+    if (handle == null || salt == null || ids.isEmpty) return null;
+    return (userHandle: handle, salt: salt, credentialIds: ids);
+  }
+
+  /// The user's registered security keys, oldest first.
+  Future<List<SecurityKeyEntry>> securityKeys(String username) async {
+    final record = await _readSecurityKeys(username);
+    return [
+      for (final k in (record['keys'] as List? ?? const []))
+        SecurityKeyEntry.fromJson(Map<String, dynamic>.from(k as Map)),
+    ];
+  }
+
+  /// Store the (unlocked) data key wrapped by a new security key's secret:
+  /// the hmac-secret output for [securityKeySalt] and [credentialId].
+  Future<SecurityKeyEntry> addSecurityKey(
+    String username, {
+    required String name,
+    required String credentialId,
+    required List<int> secret,
+    bool passkey = false,
+  }) async {
+    final key = _unlockedKeys[username];
+    if (key == null) throw EncryptionLockedException();
+    _checkSecret(secret);
+
+    final record = await _readSecurityKeys(username);
+    if (record['salt'] == null) {
+      throw StateError('securityKeySalt() must be read before registering a key');
+    }
+    final keys = List<Map<String, dynamic>>.from(
+        (record['keys'] as List? ?? const []).map((k) => Map<String, dynamic>.from(k as Map)));
+    keys.removeWhere((k) => k['cred'] == credentialId);
+
+    final iv = encrypt.IV.fromSecureRandom(12);
+    final wrapped = _secretEncrypter(secret).encryptBytes(key.bytes, iv: iv);
+    final entry = SecurityKeyEntry(
+      id: base64Url.encode(encrypt.IV.fromSecureRandom(9).bytes),
+      name: name.trim().isEmpty ? 'Security key' : name.trim(),
+      credentialId: credentialId,
+      added: DateTime.now().toUtc(),
+      passkey: passkey,
+    );
+    keys.add({
+      ...entry.toJson(),
+      'iv': base64.encode(iv.bytes),
+      'ct': wrapped.base64,
+    });
+    record['keys'] = keys;
+    await _writeSecurityKeys(username, record);
+    return entry;
+  }
+
+  /// Remove a security key. Refused with [LoginMethodRequiredException] if
+  /// password login is off and too few ways in would remain.
+  Future<void> removeSecurityKey(String username, String id) async {
+    final record = await _readSecurityKeys(username);
+    final keys = List<Map<String, dynamic>>.from(
+        (record['keys'] as List? ?? const []).map((k) => Map<String, dynamic>.from(k as Map)));
+    final remaining = keys.where((k) => k['id'] != id).toList();
+    if (remaining.length == keys.length) return;
+    if (await isPasswordLoginDisabled(username) &&
+        !canDisablePasswordLogin(remaining.length, await hasRecoveryCode(username))) {
+      throw LoginMethodRequiredException();
+    }
+    record['keys'] = remaining;
+    await _writeSecurityKeys(username, record);
+  }
+
+  /// Unlock the data key with the secret a security key returned.
+  ///
+  /// Throws [SecurityKeyUnlockException]: [SecurityKeyUnlockException.unknownKey]
+  /// if the credential is not registered for this user,
+  /// [SecurityKeyUnlockException.wrongSecret] if the secret does not open it.
+  Future<void> unlockWithSecurityKey(
+    String username, {
+    required String credentialId,
+    required List<int> secret,
+  }) async {
+    _checkSecret(secret);
+    final record = await _readSecurityKeys(username);
+    final match = (record['keys'] as List? ?? const [])
+        .map((k) => Map<String, dynamic>.from(k as Map))
+        .where((k) => k['cred'] == credentialId)
+        .firstOrNull;
+    if (match == null) {
+      throw SecurityKeyUnlockException(SecurityKeyUnlockException.unknownKey);
+    }
+    try {
+      final bytes = _secretEncrypter(secret).decryptBytes(
+        encrypt.Encrypted.fromBase64(match['ct'] as String),
+        iv: encrypt.IV(base64.decode(match['iv'] as String)),
+      );
+      _unlockedKeys[username] = encrypt.Key(Uint8List.fromList(bytes));
+    } catch (e) {
+      throw SecurityKeyUnlockException(SecurityKeyUnlockException.wrongSecret);
+    }
+  }
+
+  Future<bool> hasRecoveryCode(String username) async =>
+      await _storage.read(key: '$_recoveryWrapPrefix$username') != null;
+
+  /// Create a new recovery code for the (unlocked) data key, replacing any
+  /// earlier one. The code is returned once and never stored as is.
+  Future<String> createRecoveryCode(String username) async {
+    final key = _unlockedKeys[username];
+    if (key == null) throw EncryptionLockedException();
+    final code = generateRecoveryCode();
+    await _storage.write(
+      key: '$_recoveryWrapPrefix$username',
+      value: await _wrapWithPassword(key, normalizeRecoveryCode(code)),
+    );
+    return code;
+  }
+
+  /// Delete the recovery code. Refused with [LoginMethodRequiredException] if
+  /// password login is off and too few ways in would remain.
+  Future<void> deleteRecoveryCode(String username) async {
+    if (await isPasswordLoginDisabled(username) &&
+        !canDisablePasswordLogin((await securityKeys(username)).length, false)) {
+      throw LoginMethodRequiredException();
+    }
+    await _storage.delete(key: '$_recoveryWrapPrefix$username');
+  }
+
+  /// Unlock the data key with the recovery code. Spaces, dashes and case do
+  /// not matter. Throws [RecoveryCodeException] if there is no code or it
+  /// does not match.
+  Future<void> unlockWithRecoveryCode(String username, String code) async {
+    final wrapJson = await _storage.read(key: '$_recoveryWrapPrefix$username');
+    if (wrapJson == null) throw RecoveryCodeException();
+    try {
+      _unlockedKeys[username] = await _unwrapWithPassword(wrapJson, normalizeRecoveryCode(code));
+    } catch (e) {
+      throw RecoveryCodeException();
+    }
+  }
+
+  /// Turn password login off: the password-wrapped data key is deleted, so
+  /// only security keys, the recovery code (and biometrics, if on) open it.
+  /// Throws [LoginMethodRequiredException] if [canDisablePasswordLogin] is
+  /// not met.
+  Future<void> disablePasswordLogin(String username) async {
+    if (!canDisablePasswordLogin(
+        (await securityKeys(username)).length, await hasRecoveryCode(username))) {
+      throw LoginMethodRequiredException();
+    }
+    await _storage.write(key: '$_passwordOffPrefix$username', value: '1');
+    await _storage.delete(key: '$_passwordWrapPrefix$username');
+  }
+
+  /// Turn password login on again with a new password. The data key must be
+  /// unlocked (by a security key or the recovery code).
+  Future<void> enablePasswordLogin(String username, String password) async {
+    final key = _unlockedKeys[username];
+    if (key == null) throw EncryptionLockedException();
+    await _storage.write(
+      key: '$_passwordWrapPrefix$username',
+      value: await _wrapWithPassword(key, password),
+    );
+    await _storage.delete(key: '$_passwordOffPrefix$username');
+  }
+
+  /// A new random recovery code: 25 characters in five groups (about 124 bits),
+  /// without easily confused characters (0/O, 1/I/L).
+  static String generateRecoveryCode() {
+    final random = Random.secure();
+    final groups = List.generate(
+      _recoveryGroups,
+      (_) => List.generate(
+          _recoveryGroupLength, (_) => _recoveryAlphabet[random.nextInt(_recoveryAlphabet.length)]).join(),
+    );
+    return groups.join('-');
+  }
+
+  /// The form a recovery code is wrapped with: upper case, without spaces
+  /// and dashes.
+  static String normalizeRecoveryCode(String code) =>
+      code.toUpperCase().replaceAll(RegExp(r'[\s-]'), '');
+
+  static void _checkSecret(List<int> secret) {
+    if (secret.length != 32) {
+      throw ArgumentError('A security key secret has 32 bytes, not ${secret.length}');
+    }
+  }
+
+  /// AES-256-GCM keyed by a security key's secret, separated from any other
+  /// use of that secret by HMAC with a fixed label.
+  static encrypt.Encrypter _secretEncrypter(List<int> secret) {
+    final kek = Hmac(sha256, secret).convert(utf8.encode('offline-safe/data-key-wrap/v1')).bytes;
+    return encrypt.Encrypter(
+        encrypt.AES(encrypt.Key(Uint8List.fromList(kek)), mode: encrypt.AESMode.gcm));
+  }
+
+  Future<Map<String, dynamic>> _readSecurityKeys(String username) async {
+    final json = await _storage.read(key: '$_securityKeysPrefix$username');
+    if (json == null) return {'v': 1};
+    return Map<String, dynamic>.from(jsonDecode(json) as Map);
+  }
+
+  Future<void> _writeSecurityKeys(String username, Map<String, dynamic> record) =>
+      _storage.write(key: '$_securityKeysPrefix$username', value: jsonEncode(record));
+
+  Future<void> _deleteSecondFactorWraps(String username) async {
+    await _storage.delete(key: '$_securityKeysPrefix$username');
+    await _storage.delete(key: '$_recoveryWrapPrefix$username');
+    await _storage.delete(key: '$_passwordOffPrefix$username');
+  }
+
   /// Delete all of the user's key material (call when the local user is
   /// deleted). Anything still encrypted with it becomes permanently unreadable.
   Future<void> deleteKey(String username) async {
@@ -198,6 +472,7 @@ class DataEncryptionService {
     await _storage.delete(key: '$_passwordWrapPrefix$username');
     await _deleteLegacyKey(username);
     await _deleteBiometricWraps(username);
+    await _deleteSecondFactorWraps(username);
   }
 
   // ---------------------------------------------------------------------------
@@ -435,6 +710,76 @@ class EncryptionException implements Exception {
 }
 
 /// The user's data key isn't unlocked (not logged in, or logged out).
+/// A security key registered for a local user (the wrapped data key itself
+/// is not part of it).
+class SecurityKeyEntry {
+  final String id;
+  final String name;
+
+  /// base64url (no padding) credential id on the key.
+  final String credentialId;
+  final DateTime added;
+
+  /// Stored on the key as a passkey, so it can log in without a username.
+  final bool passkey;
+
+  const SecurityKeyEntry({
+    required this.id,
+    required this.name,
+    required this.credentialId,
+    required this.added,
+    this.passkey = false,
+  });
+
+  factory SecurityKeyEntry.fromJson(Map<String, dynamic> json) => SecurityKeyEntry(
+        id: json['id'] as String,
+        name: json['name'] as String,
+        credentialId: json['cred'] as String,
+        added: DateTime.parse(json['added'] as String),
+        passkey: json['rk'] == true,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'cred': credentialId,
+        'added': added.toIso8601String(),
+        if (passkey) 'rk': true,
+      };
+}
+
+/// The user turned password login off.
+class PasswordLoginDisabledException implements Exception {
+  @override
+  String toString() => 'PasswordLoginDisabledException: password login is turned off';
+}
+
+/// The change would leave too few ways to unlock the data key while
+/// password login is off.
+class LoginMethodRequiredException implements Exception {
+  @override
+  String toString() =>
+      'LoginMethodRequiredException: keep two security keys, or one and the recovery code';
+}
+
+/// Unlocking with a security key failed; [code] is one of the constants.
+class SecurityKeyUnlockException implements Exception {
+  static const unknownKey = 'UNKNOWN_KEY';
+  static const wrongSecret = 'WRONG_SECRET';
+
+  final String code;
+  SecurityKeyUnlockException(this.code);
+
+  @override
+  String toString() => 'SecurityKeyUnlockException: $code';
+}
+
+/// The recovery code is missing or does not match.
+class RecoveryCodeException implements Exception {
+  @override
+  String toString() => 'RecoveryCodeException: wrong recovery code';
+}
+
 class EncryptionLockedException implements Exception {
   @override
   String toString() => 'EncryptionLockedException: data key is locked';

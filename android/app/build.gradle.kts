@@ -6,7 +6,8 @@ plugins {
 
 android {
     namespace = "com.example.sgpwmobile"
-    compileSdk = flutter.compileSdkVersion
+    // YubiKit 3.3 needs API 37 to compile against; minSdk and targetSdk are unchanged.
+    compileSdk = maxOf(flutter.compileSdkVersion, 37)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -52,6 +53,10 @@ dependencies {
     // BouncyCastle for TLS
     implementation("org.bouncycastle:bcprov-jdk15on:1.70")
     implementation("org.bouncycastle:bcpkix-jdk15on:1.70")
+
+    // FIDO2 security keys over NFC and USB (feasibility test)
+    implementation("com.yubico.yubikit:android:3.3.0")
+    implementation("com.yubico.yubikit:fido:3.3.0")
 }
 
 kotlin {

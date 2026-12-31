@@ -18,6 +18,7 @@ Key features:
 - Password vault and user management screens
 - Local encrypted storage using `flutter_secure_storage` and `sqflite`
 - Biometric login support via `local_auth`
+- Login with FIDO2 security keys (NFC or USB), also as passkeys without typing a username, and a recovery code, with password login optional (Android)
 - Client certificate login and server certificate pinning
 - Browser login to Safeguard (OAuth 2.0 authorization code with PKCE)
 - Search across all vaults, swipe actions and pull to refresh
@@ -55,6 +56,19 @@ Use the pencil next to a vault to rename or delete it. For a Safeguard vault, th
 - A copied password is removed from the clipboard after 30 seconds, and straight away when you log out. On Android it is marked as sensitive, so Android 13 and later do not show it in the clipboard preview. On iOS the clipboard is cleared only while the app is open.
 - A shown password hides itself again after 30 seconds, and whenever the app goes to the background.
 - The app locks after a period without use: 5 minutes by default, adjustable from 1 to 30 minutes per user in **User Management**. It also locks when it comes back after more than 30 seconds in the background. Choosing a file, saving a backup, picking an avatar and browser login don't lock it. Locking works like logging out; the login screen has your username filled in and, if fingerprint login is on, asks for your fingerprint straight away. Unsaved input is lost.
+
+### Security keys
+
+On Android you can log in with a FIDO2 security key instead of your password, and turn password login off entirely. Open **User Management** → **Security Keys**.
+
+- **Which keys work**: any FIDO2 key that supports the `hmac-secret` extension and has a PIN, for example a YubiKey 5 or keys from other vendors. Hold the key to the back of the phone (NFC) or plug it in (USB). If the key moves away too early, the app asks you to hold it again and carries on.
+- **Adding a key**: give it a name, enter the key's own PIN, and hold the key to the phone once. The same key can't be added twice. The PIN goes to the key only and is never stored.
+- **Passkeys**: with **Save as passkey** (on by default) the key also stores a passkey for your user. Then you can leave the username empty, tap **Use Security Key**, enter the key's PIN and hold the key to the phone: the passkey tells the app who you are. If several users of the phone have a passkey on the same key, the app asks which one to log in. A passkey uses one of the key's limited slots; keys that can't store passkeys, or have no free slot, can be added with the switch off. When you remove a key, **Also delete from key** frees its slot. Some keys, such as YubiKeys with firmware before 5.2, cannot delete single passkeys; the app says so when you add one. Such a passkey stays on the key until its FIDO2 application is reset, which deletes all its passkeys and its PIN.
+- **How it works**: the key computes a secret from a value the app sends; that secret unlocks the key that encrypts your data. Your data can only be opened with a registered key and its PIN, the recovery code, your password (while password login is on) or your fingerprint (if it is on).
+- **Recovery code**: a 25-character code for when your keys are lost. It is shown only once; write it down and keep it safe. Creating a new code makes the old one stop working.
+- **Password login off**: possible once you have two keys, or one key and the recovery code. The app then deletes your password, so it no longer works anywhere, and the login screen offers **Use Security Key** and **Use Recovery Code** instead. Keys and the recovery code can't be removed if fewer than these would remain. Deleting the user is confirmed with a key or the code.
+- **Password login on again**: confirm with a key or the recovery code, then set a new password.
+- Security keys and the recovery code belong to the user on this device; they are not part of a backup.
 
 ### Backup and restore
 
@@ -161,6 +175,7 @@ Main dependencies used by the app:
 - `pointycastle`
 - `file_picker`
 - `url_launcher`
+- `yubikit-android` (Yubico's YubiKit 3.3, Android only, for FIDO2 security keys over NFC and USB; works with other vendors' keys too)
 - `intl`
 
 - requires access to an instance of the "One Identity Safeguard Privileged Password" appliance
@@ -180,4 +195,5 @@ Main dependencies used by the app:
 | <div align="center"><img src="assets/ShareEntry.png" width="180" alt="Share entry" /><br/>Share entry</div> | <div align="center"><img src="assets/SafeguardSetup.png" width="180" alt="Safeguard Setup" /><br/>Safeguard Setup</div> | <div align="center"><img src="assets/CertificateSetup.png" width="180" alt="Certificate login setup" /><br/>Certificate login setup</div> |
 | <div align="center"><img src="assets/PasswordSetup.png" width="180" alt="Password login setup" /><br/>Password login setup</div> | <div align="center"><img src="assets/BrowserLoginSetup.png" width="180" alt="Browser login setup" /><br/>Browser login setup</div> | <div align="center"><img src="assets/AccountManagement.png" width="180" alt="User management" /><br/>User management</div> |
 | <div align="center"><img src="assets/DarkMode.png" width="180" alt="Entry details in the dark theme" /><br/>Dark theme</div> | <div align="center"><img src="assets/BackupRestore.png" width="180" alt="Backup and restore" /><br/>Backup and restore</div> | <div align="center"><img src="assets/SaveSetupPrompt.png" width="180" alt="Leaving an unsaved Safeguard Setup" /><br/>Leaving an unsaved Setup</div> |
-| <div align="center"><img src="assets/SetupIncomplete.png" width="180" alt="Saving an incomplete Safeguard Setup" /><br/>Incomplete Setup</div> | <div align="center"><img src="assets/BackupProgress.png" width="180" alt="Backup in progress" /><br/>Backup in progress</div> | |
+| <div align="center"><img src="assets/SetupIncomplete.png" width="180" alt="Saving an incomplete Safeguard Setup" /><br/>Incomplete Setup</div> | <div align="center"><img src="assets/BackupProgress.png" width="180" alt="Backup in progress" /><br/>Backup in progress</div> | <div align="center"><img src="assets/SecurityKeys.png" width="180" alt="Security keys, recovery code and password login" /><br/>Security keys</div> |
+| <div align="center"><img src="assets/AddSecurityKey.png" width="180" alt="Adding a security key, saved as a passkey" /><br/>Add security key as a passkey</div> | | |
