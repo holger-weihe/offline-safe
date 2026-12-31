@@ -308,6 +308,56 @@ class UserAuthService {
     }
   }
 
+  /// Whether the user turned password login off.
+  Future<bool> isPasswordLoginDisabled(String username) =>
+      _encryptionService.isPasswordLoginDisabled(username);
+
+  /// Turn password login off. The password-wrapped data key and the
+  /// password hash are deleted, so the password no longer works anywhere;
+  /// security keys and the recovery code (and biometrics, if on) remain.
+  Future<AuthResult> disablePasswordLogin(String username) async {
+    try {
+      final user = await _databaseService.getUser(username);
+      if (user == null) {
+        return AuthResult(success: false, message: 'User not found');
+      }
+      await _encryptionService.disablePasswordLogin(username);
+      final updatedUser = user.copyWith(passwordHash: '');
+      await _databaseService.updateUser(updatedUser);
+      return AuthResult(success: true, message: 'Password login turned off', user: updatedUser);
+    } on LoginMethodRequiredException {
+      return AuthResult(
+        success: false,
+        message: 'Add a second security key or create a recovery code first.',
+      );
+    } catch (e) {
+      return AuthResult(success: false, message: 'Could not turn password login off: $e');
+    }
+  }
+
+  /// Turn password login on again with [newPassword]. The data key must be
+  /// unlocked (the user is logged in with a security key or recovery code).
+  Future<AuthResult> enablePasswordLogin(String username, String newPassword) async {
+    final validation = validatePassword(newPassword);
+    if (!validation.isValid) {
+      return AuthResult(success: false, message: validation.message);
+    }
+    try {
+      final user = await _databaseService.getUser(username);
+      if (user == null) {
+        return AuthResult(success: false, message: 'User not found');
+      }
+      await _encryptionService.enablePasswordLogin(username, newPassword);
+      final updatedUser = user.copyWith(passwordHash: await _hashPassword(newPassword));
+      await _databaseService.updateUser(updatedUser);
+      return AuthResult(success: true, message: 'Password login turned on', user: updatedUser);
+    } on EncryptionLockedException {
+      return AuthResult(success: false, message: 'Log in again, then try once more.');
+    } catch (e) {
+      return AuthResult(success: false, message: 'Could not turn password login on: $e');
+    }
+  }
+
   /// Delete a user (user can only delete themselves)
   /// All associated data will be cascaded deleted
   Future<AuthResult> deleteUser({

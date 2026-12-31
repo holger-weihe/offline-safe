@@ -125,4 +125,61 @@ void main() {
     );
     expect((await newService().login(username: 'alice', password: password)).success, isFalse);
   });
+  group('password login off', () {
+    final secretA = List<int>.generate(32, (i) => i);
+    final secretB = List<int>.generate(32, (i) => 100 + i);
+
+    /// Registers alice (logged in) with two security keys.
+    Future<DataEncryptionService> aliceWithTwoKeys() async {
+      final service = newService();
+      await service.register(username: 'alice', password: password);
+      await service.login(username: 'alice', password: password);
+      final enc = DataEncryptionService(pbkdf2Iterations: 1000);
+      await enc.securityKeySalt('alice');
+      await enc.addSecurityKey('alice', name: 'A', credentialId: 'a', secret: secretA);
+      await enc.addSecurityKey('alice', name: 'B', credentialId: 'b', secret: secretB);
+      return enc;
+    }
+
+    test('is refused without enough security keys', () async {
+      final service = newService();
+      await service.register(username: 'alice', password: password);
+      final result = await service.disablePasswordLogin('alice');
+      expect(result.success, isFalse);
+      expect(result.message, contains('second security key'));
+      expect((await service.login(username: 'alice', password: password)).success, isTrue);
+    });
+
+    test('removes the password hash, so the password no longer logs in', () async {
+      await aliceWithTwoKeys();
+      final service = newService();
+      final result = await service.disablePasswordLogin('alice');
+      expect(result.success, isTrue);
+      expect(db.users['alice']!.passwordHash, isEmpty);
+      expect(await service.isPasswordLoginDisabled('alice'), isTrue);
+
+      DataEncryptionService.lockAll();
+      expect((await service.login(username: 'alice', password: password)).success, isFalse);
+    });
+
+    test('can be turned on with a valid new password after a key unlock', () async {
+      final enc = await aliceWithTwoKeys();
+      final service = newService();
+      await service.disablePasswordLogin('alice');
+      DataEncryptionService.lockAll();
+
+      expect((await service.enablePasswordLogin('alice', 'New-pass-123')).success, isFalse,
+          reason: 'locked: needs a key or recovery code unlock first');
+      await enc.unlockWithSecurityKey('alice', credentialId: 'b', secret: secretB);
+      expect((await service.enablePasswordLogin('alice', 'short')).success, isFalse);
+
+      final result = await service.enablePasswordLogin('alice', 'New-pass-123');
+      expect(result.success, isTrue);
+      expect(await service.isPasswordLoginDisabled('alice'), isFalse);
+
+      DataEncryptionService.lockAll();
+      expect((await service.login(username: 'alice', password: 'New-pass-123')).success, isTrue);
+      expect((await service.login(username: 'alice', password: password)).success, isFalse);
+    });
+  });
 }

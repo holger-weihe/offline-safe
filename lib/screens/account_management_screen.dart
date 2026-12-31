@@ -15,6 +15,8 @@ import '../services/local_vault_store.dart';
 import '../services/app_lock.dart';
 import '../utils/storage_scope.dart';
 import 'change_password_screen.dart';
+import 'security_keys_screen.dart';
+import '../services/security_key_service.dart';
 import 'package:sgpwmobile/utils/app_log.dart';
 
 class AccountManagementScreen extends StatefulWidget {
@@ -48,6 +50,7 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
   bool _isDeleting = false;
   bool _isTogglingBiometric = false;
   int _idleMinutes = AppLock.idleMinutes;
+  bool _passwordLoginOff = false;
   String? _errorMessage;
   String? _avatarBase64;
   /// Avatars of the other registered users, by username, for the list.
@@ -60,6 +63,12 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
     _loadUsers();
     _loadAvatar();
     _loadIdleMinutes();
+    _loadPasswordLoginState();
+  }
+
+  Future<void> _loadPasswordLoginState() async {
+    final off = await DataEncryptionService().isPasswordLoginDisabled(widget.currentUsername);
+    if (mounted) setState(() => _passwordLoginOff = off);
   }
 
   Future<void> _loadIdleMinutes() async {
@@ -636,8 +645,37 @@ class _AccountManagementScreenState extends State<AccountManagementScreen> {
                               style: Theme.of(context).textTheme.bodySmall,
                             ),
                             const SizedBox(height: 12),
+                            if (SecurityKeyService.isSupported) ...[
+                              OutlinedButton(
+                                onPressed: () async {
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) => SecurityKeysScreen(username: widget.currentUsername),
+                                    ),
+                                  );
+                                  await _loadPasswordLoginState();
+                                },
+                                child: const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.key),
+                                    SizedBox(width: 8),
+                                    Text('Security Keys'),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                            if (_passwordLoginOff)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Text(
+                                  'Password login is off. Turn it on under Security Keys to set a password.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ),
                             ElevatedButton(
-                              onPressed: () {
+                              onPressed: _passwordLoginOff ? null : () {
                                 Navigator.of(context).push(
                                   MaterialPageRoute(
                                     builder: (context) =>

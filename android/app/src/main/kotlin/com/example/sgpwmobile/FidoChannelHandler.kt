@@ -78,7 +78,8 @@ class FidoChannelHandler(private val activity: Activity) {
                 "register" -> {
                     val pin = call.argument<String>("pin")
                     val salt = call.argument<String>("salt")
-                    waitForKey(result) { device -> register(device, pin, salt) }
+                    val exclude = call.argument<List<String>>("excludeCredentialIds") ?: emptyList()
+                    waitForKey(result) { device -> register(device, pin, salt, exclude) }
                 }
                 "secret" -> {
                     val credentialIds = call.argument<List<String>>("credentialIds")
@@ -165,6 +166,7 @@ class FidoChannelHandler(private val activity: Activity) {
             CtapException.ERR_PIN_NOT_SET -> "PIN_NOT_SET"
             CtapException.ERR_PIN_POLICY_VIOLATION -> "PIN_POLICY"
             CtapException.ERR_NO_CREDENTIALS -> "WRONG_KEY"
+            CtapException.ERR_CREDENTIAL_EXCLUDED -> "ALREADY_REGISTERED"
             CtapException.ERR_UNSUPPORTED_EXTENSION -> "NOT_SUPPORTED"
             CtapException.ERR_OPERATION_DENIED -> "DENIED"
             else -> if (e is HmacSecretMissing) "NOT_SUPPORTED" else "FAILED"
@@ -211,7 +213,9 @@ class FidoChannelHandler(private val activity: Activity) {
      * then reads the secret for it in the same contact, so adding a key
      * needs only one tap (over USB the key may ask to be touched twice).
      */
-    private fun register(device: YubiKeyDevice, pin: String?, salt: String?): Map<String, Any?> {
+    private fun register(
+        device: YubiKeyDevice, pin: String?, salt: String?, exclude: List<String>,
+    ): Map<String, Any?> {
         val options = PublicKeyCredentialCreationOptions(
             PublicKeyCredentialRpEntity(RP_NAME, RP_ID),
             PublicKeyCredentialUserEntity("offline-safe", bytes(16), RP_NAME),
@@ -221,7 +225,8 @@ class FidoChannelHandler(private val activity: Activity) {
                 PublicKeyCredentialParameters("public-key", -8), // EdDSA
             ),
             WAIT_MS,
-            null,
+            // A key that already holds one of these refuses: no key twice.
+            exclude.map { PublicKeyCredentialDescriptor("public-key", unb64(it)) },
             AuthenticatorSelectionCriteria(null, "discouraged", "required"),
             "none",
             Extensions.fromMap(mapOf("hmacCreateSecret" to true)),

@@ -288,6 +288,7 @@ void main() {
         SecurityKeyException.pinNotSet,
         SecurityKeyException.pinPolicy,
         SecurityKeyException.wrongKey,
+        SecurityKeyException.alreadyRegistered,
         SecurityKeyException.notSupported,
         SecurityKeyException.denied,
       ];

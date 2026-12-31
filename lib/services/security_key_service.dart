@@ -70,13 +70,19 @@ class SecurityKeyService {
   }
 
   /// Makes a new credential on the presented key and reads its secret for
-  /// [salt] in the same contact.
+  /// [salt] in the same contact. A key that already holds one of
+  /// [excludeCredentialIds] refuses with [SecurityKeyException.alreadyRegistered].
   static Future<SecurityKeyRegistration> register({
     required String salt,
     String? pin,
+    List<String> excludeCredentialIds = const [],
     SecurityKeyStatusCallback? onStatus,
   }) async {
-    final r = await _call('register', {'salt': salt, 'pin': _pin(pin)}, onStatus);
+    final r = await _call(
+      'register',
+      {'salt': salt, 'pin': _pin(pin), 'excludeCredentialIds': excludeCredentialIds},
+      onStatus,
+    );
     return SecurityKeyRegistration(r['credentialId'] as String, decodeSecret(r['secret'] as String));
   }
 
@@ -122,6 +128,7 @@ class SecurityKeyException implements Exception {
   static const pinNotSet = 'PIN_NOT_SET';
   static const pinPolicy = 'PIN_POLICY';
   static const wrongKey = 'WRONG_KEY';
+  static const alreadyRegistered = 'ALREADY_REGISTERED';
   static const notSupported = 'NOT_SUPPORTED';
   static const denied = 'DENIED';
 
@@ -142,6 +149,7 @@ class SecurityKeyException implements Exception {
         pinNotSet => 'This security key has no PIN. Set one with its vendor\'s tool first.',
         pinPolicy => 'The PIN does not meet the key\'s rules.',
         wrongKey => 'This security key is not registered for this user.',
+        alreadyRegistered => 'This security key is already registered.',
         notSupported => 'This security key does not support what the app needs (hmac-secret).',
         denied => 'The security key refused the request.',
         _ => 'The security key could not be used. Try again.',
